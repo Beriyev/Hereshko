@@ -467,3 +467,80 @@ The frontend defaults to `http://localhost:8000`. To override it, set `window.HE
 
 **V1 — current baseline:** notebook management, source ingestion and extraction persistence, conventional RAG, L1/L2 research, citations, introductory overviews, formatted answers, and GraphWeaver mind maps.
 
+### M2 — planned full-context mode
+
+M2 is a planned alternative to the existing RAG-based chat modes. It will send the complete extracted text of the selected sources to DeepSeek V4.1 Flash 1017 through OpenRouter, so the model can answer questions across those sources without document retrieval for each question.
+
+- Support a small selection of approximately 3–4 sources; the exact maximum remains to be settled. Check the combined token budget against the selected provider's context limit, reserving room for instructions, conversation context, the question, and output. If the sources do not fit, ask the user to select fewer sources or use a RAG mode.
+- Preserve source IDs, titles, and available location metadata, including PDF page mappings, in the supplied text. Prompt the model to cite supporting source locations, and make citations inspectable in the interface. Evaluate citation correctness; model-generated citations are not independently verified by default. Investigate supporting quotations and verification as follow-up improvements.
+- Keep instructions and source text in a stable, consistently ordered prompt prefix, followed by changing conversation context and the question. Use provider-supported prompt/KV caching and a stable OpenRouter session ID to improve reuse. A cache miss or provider switch may require the sources to be processed again; caching is not guaranteed.
+- Record provider, cached-token usage, cost, time to first token, and end-to-end response time. Compare M2 with the existing RAG modes on the same source-grounded questions, measuring answer quality and citation support as well as warm- and cold-cache latency and cost.
+
+M2 is future work, not a currently implemented feature. Its performance and accuracy relative to RAG remain to be measured.
+
+
+### Tree guide — planned presentation navigation
+
+Build a cached navigation map at ingestion to direct agentic hybrid retrieval across a presentation. This is a standalone retrieval guide and future work, not part of the current PPTX ingestion pipeline.
+
+1. Parse the PPTX with Docling, preserving slide IDs, slide numbers, titles, extracted content, and source provenance. Docling supplies structural elements; it does not reliably infer semantic topics. Inspect extraction quality, especially for visual diagrams and slide layout.
+2. Send slide titles and compact content excerpts to a small LLM to propose topic groups with slide IDs and descriptions. A slide may be linked to multiple topics without duplicating its underlying content. Validate the response schema and slide references in code, and ensure all slides are accounted for.
+3. Send each topic slice's slide content to a small LLM using an async client, with bounded concurrency, timeouts, rate-limit handling, and retries for failed slices. Batch very small topics when useful. Generate a concept hierarchy with short descriptions and references to supporting slide IDs.
+4. Validate each tree and assemble the topic trees under a single presentation root. Reconcile or cross-reference overlapping concepts across branches when useful; preserve unresolved ambiguity. Persist a versioned navigation map, with links to the original extracted slides and retrieval chunks.
+5. Index searchable child chunks with slide and topic metadata. For a question, provide the relevant cached map to the agent so it can identify useful topics and formulate queries for the normal hybrid search. Retrieve evidence chunks and their slide parents for context and citations. Retain an unfiltered search fallback when map-based selection misses relevant material.
+
+Keep source content separate from LLM-generated descriptions: map nodes guide search, while retrieved source passages ground answers. If grouping or tree generation fails validation, preserve slide-level indexing and retry the failed work rather than blocking search. Application-side map caching is distinct from provider-side prompt/KV caching, which depends on provider support and is not guaranteed.
+
+Evaluate topic and concept coverage, source-link accuracy, retrieval recall, citation support, ingestion cost and latency, and end-to-end answer quality against the existing retrieval baseline. Compare focused filtering or boosting with unfiltered search, especially for broad, cross-topic, and poorly structured slides.
+
+### Agentic CAG — planned chapter-based approach
+
+Explore an agentic CAG approach alongside M2 and the existing RAG modes. At ingestion, split sources into stable chapters or bounded sections, preserving source IDs, page markers, content versions, and a hierarchical outline. For a question, an agent selects relevant sections and assigns reading tasks; parallel readers return evidence and citations. The agent checks whether the evidence is sufficient, can select additional sections within a bounded expansion round, and synthesizes a cited answer or identifies remaining gaps.
+
+- Send each section as a stable prompt prefix followed by the changing question and reading task. Use section-specific OpenRouter session IDs to encourage sticky routing and provider-supported prefix caching; neither cache hits nor retention are guaranteed.
+- Warm sections on demand initially, and evaluate proactive priming separately. Log the provider, cached-token coverage, cost, and latency for cold and warm requests.
+- Benchmark section selection, answer quality, citation support, end-to-end latency, and total cost against existing RAG and M2 using the same questions. Keep RAG available while evaluating the approach.
+
+This is proposed future work; cache behavior and performance depend on the selected model and provider and require measurement.
+
+
+
+
+
+### Triad — planned shared evidence and coordinated research
+
+Triad is a separate research system intended to produce source-grounded material for Hereshko; it is not part of Hereshko's L3 pipeline. Retain the parallel teams and their researcher, critic, and orator roles, with a final critic to reconcile their work.
+
+- Maintain a persistent, structured evidence store, initially potentially SQLite: versioned sources and extracted text, passages with stable IDs and locations, claims with evidence links, review verdicts, and versioned research packages. Keep original evidence separate from agent summaries and conclusions. Track source URL, retrieval time, content hash, and freshness.
+- Plan distinct team scopes and search queries, then deterministically check stored material, search for gaps, fetch and extract sources concurrently, and deduplicate URLs and duplicate content. Share in-flight fetches so teams do not download the same source repeatedly.
+- Assemble focused, consistently ordered evidence packages for each team. Small tasks may use a shared package; larger tasks should avoid sending the entire store to every agent. Allow one bounded round of additional retrieval for missing, conflicting, or contrary evidence.
+- Have researchers produce compact claims linked to passage IDs. Critics assess support, qualifications, contradictions, and gaps against the underlying source passages. Validate IDs and exact quotations in code; those checks do not establish that the evidence entails a claim.
+- Merge reviewed claims and send them to the final critic for cross-team consistency and coverage. Return a specific conflict only to the responsible teams for a bounded repair round; preserve unresolved uncertainty. Orators render the reconciled findings for ingestion into Hereshko.
+- Serialize each frozen research package as a stable prompt prefix, with role-specific instructions and changing claims afterward. Investigate provider-supported KV/prompt caching and OpenRouter session-based sticky routing. The database is persistent application storage; the KV cache is a temporary provider-side optimization and is not a queryable database. Cache hits, retention, and sharing across requests are not guaranteed. Log provider, cached tokens, cost, and latency, and measure cold and warm runs before adding deliberate cache warming.
+- Evaluate the existing Triad, shared evidence and compact claims, and the addition of prompt caching against a single-agent baseline with a comparable budget. Measure citation support, coverage, unresolved errors, repeated fetches, token usage, billed cost, and end-to-end latency on fresh, repeated, conflicting, and insufficient-evidence tasks. Independently inspect a sample of outputs.
+
+This architecture is planned, not implemented; improvements in cost, speed, and quality require benchmarking.
+
+
+### Sturgeon — planned web retrieval for Hereshko and Triad
+
+Sturgeon is a planned shared search and extraction service with two output modes:
+
+- **Sturgeon-A:** For Hereshko web research, query SearXNG, take approximately the top 20 results, and rerank each title and description against the query with a cross-encoder. Fetch the top 7 pages concurrently, extract and chunk their text, then rerank the complete set of collected chunks and return the top-k with source URLs, titles, and available section metadata.
+- **Sturgeon-B:** For Triad's agent wiki, use the same search and initial reranking stages, fetch the top 10 pages concurrently, and return their full usable extracted text and source metadata. Store full pages in the shared evidence store, with stable IDs, headings, retrieval timestamps, and content hashes. Flag failed or incomplete extractions.
+
+These counts are configurable starting points, not measured optima. The initial snippet ranking can miss relevant pages whose descriptions are uninformative. Keep remaining results as backups for failed fetches, subject to a request-wide deadline and page budget.
+
+#### Cost and latency design
+
+- Batch Triad research questions, deduplicate identical queries and selected URLs, and share in-flight page fetches. Retain query-specific relevance information. Apply a global unique-page budget across questions.
+- Cache search results by query and search configuration, extracted pages by conservatively normalized URL and freshness, processed sections by content hash and extraction version, and reranker scores by query, content, and model configuration. Use shorter freshness periods for time-sensitive sources.
+- Use a persistent async HTTP client, bounded global and per-host concurrency, per-request timeouts, and a whole-request deadline. Extract and section each page as it arrives; A runs its final rerank after the selected fetches complete or the deadline expires. Use browser rendering only as a bounded fallback.
+- Load a compact reranker once, batch inputs, and benchmark model, backend, token limits, and CPU worker settings. Offload blocking extraction and inference from the event loop with bounded workers.
+- Preserve full source text separately from a deterministic wiki index of source IDs, titles, headings, and section locations. Supply shared or team-specific evidence packages to agents based on the task; avoid mandatory LLM rewriting of every page. Freeze evidence snapshots per round.
+- Keep stable, consistently serialized evidence prefixes ahead of changing role tasks. Test OpenRouter session-based sticky routing and provider-supported prompt caching; record cached tokens, provider, write charges, cost, and latency. A structured store is not itself a provider KV cache, and cache hits are not guaranteed.
+- Have agents exchange compact findings with source and passage IDs, uncertainty, and unresolved questions. Critics inspect underlying passages; the final critic reconciles team outputs and sends specific conflicts back to responsible teams.
+
+#### Evaluation
+
+Benchmark search-order selection against snippet reranking and a mixed strategy; compare candidate and page budgets. Measure relevant-source coverage, extraction success, grounded answer quality, citation support, repeated fetches, total token and monetary cost, and p50/p95 end-to-end latency. Compare cold and warm runs, and full-wiki versus team-specific evidence packages. These are planned features; performance improvements must be established by measurement.
