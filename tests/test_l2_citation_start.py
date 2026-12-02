@@ -26,7 +26,7 @@ class L2CitationStartTests(unittest.IsolatedAsyncioTestCase):
             await l2.answer_l1_small(request, service)
 
     async def test_orchestrator_advances_after_highest_cited_marker(self):
-        request = ChatRequest(notebook_id="test", query="Original", web_search=True)
+        request = ChatRequest(notebook_id="test", query="Original")
         service = Mock()
         responses = [
             ChatResponse(answer="First [4]", sources=[Citation(
@@ -50,7 +50,6 @@ class L2CitationStartTests(unittest.IsolatedAsyncioTestCase):
         calls = small.await_args_list
         self.assertEqual([call.kwargs["citation_start"] for call in calls], [1, 5, 5])
         self.assertEqual([call.kwargs["request"].query for call in calls], ["First", "Second", "Third"])
-        self.assertTrue(all(call.kwargs["request"].web_search for call in calls))
         self.assertEqual(request.query, "Original")
         self.assertEqual([call.args[0]["type"] for call in progress.await_args_list],
                          ["planning", "planned", "answering", "answered", "answering", "answered",

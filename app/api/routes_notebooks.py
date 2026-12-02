@@ -12,7 +12,8 @@ from app.core.notebook import (
     NotebookCreateRequest
 )
 from app.services.rag.llm import generate_preview_summary
-from app.storage.database import delete_all_sources, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks
+from app.storage.database import delete_all_sources, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
+from app.storage.persistence import load_document
 from app.clients.weaviate_client import get_weaviate_service
 from app.services.rag.weaviate_service import WeaviateService
 from app.core.notebook import SourceResponse
@@ -152,11 +153,27 @@ def remove_all_notebook_sources(
     return {"status": "deleted", "deleted_count": deleted_count}
 
 
+@router.get("/{notebook_id}/summary", response_model=SummaryResponse | None)
+async def get_saved_notebook_summary(notebook_id: str, session_id: str) -> SummaryResponse | None:
+    notebook = await asyncio.to_thread(get_notebook, notebook_id)
+    if notebook is None:
+        raise HTTPException(status_code=404, detail="Notebook not found.")
+    overview = await asyncio.to_thread(get_notebook_overview, notebook_id, session_id)
+    if overview is None:
+        return None
+    return SummaryResponse(
+        title=overview["title"],
+        summary=overview["summary"],
+        source_count=notebook["source_count"],
+        updated_at=notebook["updated_at"],
+    )
+
+
 @router.post(
     "/{notebook_id}/summary",
     response_model=SummaryResponse,
 )
-async def generate_notebook_summary(notebook_id: str) -> SummaryResponse:
+async def generate_notebook_summary(notebook_id: str, session_id: str | None = None) -> SummaryResponse:
     notebook = get_notebook(notebook_id=notebook_id)
 
     if notebook is None:
@@ -172,19 +189,18 @@ async def generate_notebook_summary(notebook_id: str) -> SummaryResponse:
         )
 
     sources = list_sources(notebook_id=notebook_id)
-    source_previews = [
-        {
-            "title": source["title"],
-            "preview_text": source["metadata"].get("preview_text", ""),
-        }
-        for source in sources
-    ]
+    source_previews = []
+    for source in sources:
+        text = source["metadata"].get("preview_text", "")
+        if source.get("document_id"):
+            try:
+                text = load_document(source["document_id"]).content
+            except FileNotFoundError:
+                pass
+        source_previews.append({"title": source["title"], "preview_text": text})
 
     try:
-        summary = await asyncio.to_thread(
-            generate_preview_summary,
-            source_previews,
-        )
+        summary = await generate_preview_summary(source_previews)
     except ChatError as error:
         raise HTTPException(
             status_code=500,
@@ -192,6 +208,8 @@ async def generate_notebook_summary(notebook_id: str) -> SummaryResponse:
         ) from error
 
     notebook_summaries[notebook_id] = summary.summary
+    if session_id:
+        await asyncio.to_thread(save_notebook_overview, notebook_id, session_id, summary.title, summary.summary)
 
     return SummaryResponse(
         title=summary.title,

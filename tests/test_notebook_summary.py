@@ -91,6 +91,17 @@ class NotebookSummaryTests(unittest.TestCase):
 
 
 class SummaryRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_overview_is_loaded_for_session(self):
+        from app.api import routes_notebooks
+
+        notebook = {"source_count": 1, "updated_at": "2026-10-07T00:00:00+00:00"}
+        with patch.object(routes_notebooks, "get_notebook", return_value=notebook), patch.object(
+            routes_notebooks, "get_notebook_overview", return_value={"title": "Title", "summary": "Saved"}
+        ) as get_overview:
+            response = await routes_notebooks.get_saved_notebook_summary("nb-1", "session-1")
+        self.assertEqual(response.summary, "Saved")
+        get_overview.assert_called_once_with("nb-1", "session-1")
+
     async def test_generated_summary_is_saved(self):
         from app.api import routes_notebooks
         from app.core.notebook import GeneratedOverview

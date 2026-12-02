@@ -1,7 +1,7 @@
 """Read-only chunk tuning on indexed source text; no Groq calls or DB writes.
 
 Run: .venv/Scripts/python.exe -m tests.benchmark_chunking
-This measures dense retrieval + the existing MMR, not Weaviate's hybrid/reranker
+This measures dense retrieval, not Weaviate's hybrid search
 or final answer quality. Original extraction files are not retained, so adjacent
 stored fragments are joined only when an exact suffix/prefix overlap exists.
 """
@@ -19,7 +19,6 @@ import weaviate
 from app.core.normalization import Document, SourceType
 from app.services.rag.chunker import chunker, get_token_count
 from app.services.rag.embeddings import get_embedding_model
-from app.services.rag.weaviate_service import WeaviateService
 
 
 SETTINGS = [(256, 32), (320, 48), (384, 48), (384, 64),
@@ -141,7 +140,6 @@ def run():
     vectors = np.concatenate(vectors)
     queries = model.encode(["Represent this sentence for searching relevant passages: " + p[2] for p in PROBES],
                            batch_size=8, normalize_embeddings=True, convert_to_numpy=True)
-    service = object.__new__(WeaviateService)
     print("size overlap chunks truncated% overflow_tokens% page_hit@6 evidence@6 evidence@8 SPM_evidence@6 mean_context_tokens@6", flush=True)
     for (size, overlap), chunks in variants.items():
         indices = [unique[c.content] for c in chunks]
@@ -154,11 +152,7 @@ def run():
             allowed = np.array([i for i, c in enumerate(chunks) if c.notebook_id == notebook_id])
             ranked = allowed[np.argsort(-(matrix[allowed] @ query_vector))]
             for k, output in [(6, evidence6), (8, evidence8)]:
-                # Match L2's 12 candidates / 6 chunks and L1's 15 / 8.
-                candidates = ranked[:12 if k == 6 else 15]
-                selected = service._select_with_mmr(
-                    [chunks[i] for i in candidates], [matrix[i].tolist() for i in candidates],
-                    query_vector.tolist(), limit=k, lambda_val=0.75)
+                selected = [chunks[i] for i in ranked[:k]]
                 if k == 6:
                     hits.append(any(c.source_name.startswith(prefix) and c.page_number == page for c in selected))
                     context.append(sum(get_token_count(c.content) for c in selected))

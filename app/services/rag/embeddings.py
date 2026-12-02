@@ -1,53 +1,47 @@
-from typing import Any
-
 import torch
 from sentence_transformers import SentenceTransformer
+from transformers import BitsAndBytesConfig
+from app.core.chunking import ChildChunk
 
-from app.config import settings
-
-
-_embedding_model: SentenceTransformer | None = None
-_QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
-
+_model: SentenceTransformer | None = None
 
 def get_embedding_model() -> SentenceTransformer:
-    global _embedding_model
+    global _model
 
-    if _embedding_model is None:
-        device = settings.embedding_device
-        if device.startswith("cuda") and not torch.cuda.is_available():
-            print(
-                "CUDA was requested for embeddings, but PyTorch was built without CUDA. "
-                "Falling back to CPU."
-            )
-            device = "cpu"
-
-        _embedding_model = SentenceTransformer(
-            settings.embedding_model,
-            device=device,
+    if _model is None:
+        quantization = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.bfloat16
         )
 
-    return _embedding_model
+        _model = SentenceTransformer(
+            "Qwen/Qwen3-Embedding-4B",
+            truncate_dim=1024,
+            model_kwargs={
+                "quantization_config": quantization,
+                "device_map": "auto",
+            },
+        )
+
+    return _model
+
+def embed_query(query: str) -> list[float]:
+    model = get_embedding_model()
+    query_embeddings = model.encode(
+        query,
+        prompt_name="query",
+        normalize_embeddings=True
+    )
+    return query_embeddings.tolist()
 
 
-def _encode(texts: list[str]) -> list[list[float]]:
-    if not texts:
+def embed_children(children: list[ChildChunk]) -> list[list[float]]:
+    if not children:
         return []
 
     model = get_embedding_model()
-    vectors: Any = model.encode(
-        texts,
-        batch_size=settings.embedding_batch_size,
+    embeddings = model.encode(
+        [child.content for child in children],
         normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=False,
     )
-    return vectors.tolist()
-
-
-def embed_texts(texts: list[str]) -> list[list[float]]:
-    return _encode(texts)
-
-
-def embed_queries(text: str) -> list[float]:
-    return _encode([f"{_QUERY_INSTRUCTION}{text}"])[0]
+    return embeddings.tolist()

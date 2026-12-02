@@ -1,6 +1,7 @@
 from enum import Enum
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
+from typing import Literal
 
 class SourceType(str, Enum):
     PDF = "pdf"
@@ -9,6 +10,20 @@ class SourceType(str, Enum):
     WEBSITE = "website"
     YOUTUBE = "youtube"
     PPTX = "pptx"
+
+class SourceLocation(BaseModel):
+    page_number: int | None = None
+    slide_number: int | None = None
+    paragraph_index: int | None = None
+    timestamp_seconds: float | None = None
+
+
+class Block(BaseModel):
+    type: Literal["heading", "text", "list", "code", "table"]
+    text: str
+    heading_level: int | None = Field(default=None, ge=1, le=6)
+    heading_path: list[str] = Field(default_factory=list)
+    locations: list[SourceLocation] = Field(default_factory=list)
 
 class Document(BaseModel):
     document_id: str
@@ -19,3 +34,4 @@ class Document(BaseModel):
     title: str
     ingested_at: datetime
     raw_metadata: dict
+    blocks: list[Block] = Field(default_factory=list)

@@ -1,12 +1,11 @@
 import weaviate
 from weaviate.classes.init import AdditionalConfig, Timeout 
-from weaviate.classes.data import DataObject
-from weaviate.classes.query import Rerank, Filter
+from weaviate.classes.query import Filter
 from weaviate.classes.config import Tokenization
-from app.core.chunking import Chunk
+from app.core.chunking import Chunk, ParentChunk, ChildChunk
 from app.core.exceptions import IngestionError, RetrievalError
 from typing import cast
-from app.core.normalization import Document, SourceType
+from app.core.normalization import SourceType
 import json
 
 class WeaviateService:
@@ -25,141 +24,93 @@ class WeaviateService:
     def close(self) -> None:
         self.client.close()
 
-    @staticmethod
-    def _similarity(first: list[float], second: list[float]) -> float:
-        return sum(a*b for a,b in zip(first,second))
-
-    def _select_with_mmr(self, results:list[Chunk], result_vectors:list[list[float]], query_vector: list[float], limit: int, lambda_val: float = 0.75) -> list[Chunk]:
-        selected_chunks: list[Chunk] = []
-        selected_vectors: list[list[float]] = []
-
-        remaining = list(zip(results,result_vectors))
-
-        while remaining and len(selected_chunks) < limit:
-            best_index = 0
-            best_score = float("-inf")
-
-            for index, (remaining_chunk,remaining_vector) in enumerate(remaining):
-                relevance = self._similarity(remaining_vector,query_vector)
-                if selected_vectors:
-                    redundancy = max(self._similarity(selected_vector,remaining_vector) for selected_vector in selected_vectors)
-                else:
-                    redundancy = 0
-                score = lambda_val*relevance-(1-lambda_val)*redundancy
-                if score > best_score:
-                    best_score = score
-                    best_index = index
-
-            best_chunk,best_vector = remaining.pop(best_index)
-            selected_vectors.append(best_vector)
-            selected_chunks.append(best_chunk)
-
-        return selected_chunks
-
     def create_collection(self) -> None:
-        if self.client.collections.exists("Chunks"):
-            print("Chunks collection already exists.")
-            return
+        if not self.client.collections.exists("ParentChunks"):
+            self.client.collections.create(
+                name="ParentChunks",
+                vector_config=weaviate.classes.config.Configure.Vectors.self_provided(),
+                properties=[
+                    weaviate.classes.config.Property(name="parent_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="document_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="notebook_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="content", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_type", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_name", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_identifier", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="locations", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="blocks", data_type=weaviate.classes.config.DataType.TEXT),
+                ],
+            )
 
-        self.client.collections.create(
-            name = "Chunks",
-            vector_config = weaviate.classes.config.Configure.Vectors.self_provided(),
-            reranker_config = weaviate.classes.config.Configure.Reranker.transformers(),
-            properties=[
-                weaviate.classes.config.Property(
-                    name = "chunk_id",
-                    data_type = weaviate.classes.config.DataType.TEXT,
-                    tokenization = Tokenization.FIELD
-                ),
-                weaviate.classes.config.Property(
-                    name = "document_id",
-                    data_type = weaviate.classes.config.DataType.TEXT,
-                    tokenization = Tokenization.FIELD
-                ),
-                weaviate.classes.config.Property(
-                    name = "notebook_id",
-                    data_type = weaviate.classes.config.DataType.TEXT,
-                    tokenization = Tokenization.FIELD
-                ),
-                weaviate.classes.config.Property(
-                    name = "content",
-                    data_type = weaviate.classes.config.DataType.TEXT
-                ),
-                weaviate.classes.config.Property(
-                    name = "position_type",
-                    data_type = weaviate.classes.config.DataType.TEXT
-                ),
-                weaviate.classes.config.Property(
-                    name = "page_number",
-                    data_type = weaviate.classes.config.DataType.INT
-                ),
-                weaviate.classes.config.Property(
-                    name = "paragraph_index",
-                    data_type = weaviate.classes.config.DataType.INT
-                ),
-                weaviate.classes.config.Property(
-                    name = "slide_number",
-                    data_type = weaviate.classes.config.DataType.INT
-                ),   
-                weaviate.classes.config.Property(
-                    name = "timestamp_seconds",
-                    data_type = weaviate.classes.config.DataType.NUMBER
-                ),     
-                weaviate.classes.config.Property(
-                    name = "source_name",
-                    data_type = weaviate.classes.config.DataType.TEXT
-                ),  
-                weaviate.classes.config.Property(
-                    name = "metadata",
-                    data_type = weaviate.classes.config.DataType.TEXT
-                )
-            ]
-        )
-        print("Collection created successfully.")
+        if not self.client.collections.exists("ChildChunks"):
+            self.client.collections.create(
+                name="ChildChunks",
+                vector_config=weaviate.classes.config.Configure.Vectors.self_provided(),
+                properties=[
+                    weaviate.classes.config.Property(name="child_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="parent_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="document_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="notebook_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="content", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_type", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_name", data_type=weaviate.classes.config.DataType.TEXT),
+                    weaviate.classes.config.Property(name="source_identifier", data_type=weaviate.classes.config.DataType.TEXT),
+                ],
+            )
 
     def reset_collection(self) -> None:
         self.client.collections.delete("Chunks")
         self.create_collection()
 
-    def insert_chunks(self, document: Document, chunks: list[Chunk], embeddings: list[list[float]]) -> int:
-        collection = self.client.collections.get("Chunks")
-
-        if len(chunks) != len(embeddings):
-            raise ValueError("Chunk and Embedding Arrays must be of the same length.")
-
-        data_sets = []
-
-        for chunk,embedding in zip(chunks,embeddings):
-            data_sets.append(
-                DataObject(
-                    properties={
-                        "chunk_id" : chunk.chunk_id,
-                        "document_id" : chunk.document_id,
-                        "notebook_id" : chunk.notebook_id,
-                        "content" : chunk.content,
-                        "position_type" : chunk.position_type.value,
-                        "page_number" : chunk.page_number,
-                        "paragraph_index" : chunk.paragraph_index,
-                        "slide_number" : chunk.slide_number,
-                        "timestamp_seconds" : chunk.timestamp_seconds,
-                        "source_name" : chunk.source_name,
-                        "metadata" : json.dumps(chunk.metadata)
-                    },
-                    vector=embedding
-                )
+    def insert_parent(self, parent: ParentChunk) -> None:
+        collection = self.client.collections.get("ParentChunks")
+        data = parent.model_dump(mode="json")
+        try:
+            collection.data.insert(
+                uuid=parent.parent_id,
+                properties={
+                    "parent_id": parent.parent_id,
+                    "document_id": parent.document_id,
+                    "notebook_id": parent.notebook_id,
+                    "content": parent.content,
+                    "source_type": parent.source_type.value,
+                    "source_name": parent.source_name,
+                    "source_identifier": parent.source_identifier,
+                    "locations": json.dumps(data["locations"]),
+                    "blocks": json.dumps(data["blocks"]),
+                },
             )
+        except Exception as error:
+            raise IngestionError(f"Failed to insert parent chunk: {error}") from error
 
-        response = collection.data.insert_many(data_sets)
-
-        if response.has_errors:
-            raise IngestionError(f"Failed to insert chunks into Weaviate: {response.errors}")
-
-        return len(response.uuids)
+    def insert_child(self, child: ChildChunk, embedding: list[float]) -> None:
+        collection = self.client.collections.get("ChildChunks")
+        try:
+            collection.data.insert(
+                uuid=child.child_id,
+                properties={
+                    "child_id": child.child_id,
+                    "parent_id": child.parent_id,
+                    "document_id": child.document_id,
+                    "notebook_id": child.notebook_id,
+                    "content": child.content,
+                    "source_type": child.source_type.value,
+                    "source_name": child.source_name,
+                    "source_identifier": child.source_identifier,
+                },
+                vector=embedding,
+            )
+        except Exception as error:
+            raise IngestionError(f"Failed to insert child chunk: {error}") from error
 
     def delete_document_chunks(self, document_id: str) -> None:
-        collection = self.client.collections.get("Chunks")
+        parent_collection = self.client.collections.get("ParentChunks")
+        child_collection = self.client.collections.get("ChildChunks")
         try:
-            collection.data.delete_many(
+            parent_collection.data.delete_many(
+                where=Filter.by_property("document_id").equal(document_id)
+            )
+            child_collection.data.delete_many(
                 where=Filter.by_property("document_id").equal(document_id)
             )
         except Exception as e:
@@ -168,9 +119,13 @@ class WeaviateService:
             ) from e
 
     def delete_notebook_chunks(self, notebook_id: str) -> None:
-        collection = self.client.collections.get("Chunks")
+        parent_collection = self.client.collections.get("ParentChunks")
+        child_collection = self.client.collections.get("ChildChunks")
         try:
-            collection.data.delete_many(
+            parent_collection.data.delete_many(
+                where=Filter.by_property("notebook_id").equal(notebook_id)
+            )
+            child_collection.data.delete_many(
                 where=Filter.by_property("notebook_id").equal(notebook_id)
             )
         except Exception as e:
@@ -178,66 +133,78 @@ class WeaviateService:
                 f"Failed to delete notebook chunks from Weaviate: {e}"
             ) from e
 
-    def retrieve_chunks(
-        self,
-        query: str,
-        embedding: list[float],
-        limit: int,
-        notebook_id: str,
-        candidate_limit: int | None = None,
-    ) -> list[Chunk]:
-        collection = self.client.collections.get("Chunks")
-        candidate_limit = candidate_limit or limit * 3
-
+    def retrieve_chunks(self, query: str, embeddings: list[float], notebook_id: str, limit: int = 25) -> list[ChildChunk]:
+        child_collection = self.client.collections.get("ChildChunks")
         try:
-            response = collection.query.hybrid(
+            response_chunks = child_collection.query.hybrid(
                 query=query,
                 alpha=0.6,
-                limit=candidate_limit,
-                vector=embedding,
-                include_vector=True,
-                rerank=Rerank(
-                    prop="content",
-                    query=query
-                ),
+                vector=embeddings,
+                limit=limit,
                 filters=Filter.by_property("notebook_id").equal(notebook_id)
             )
         except Exception as e:
-            raise RetrievalError(f"Failed to retrieve chunks from Weaviate: {e}") from e
-
-        results = []
-        result_vectors = []
-
-        for obj in response.objects:
-            chunk = Chunk(
-                chunk_id=cast(str,obj.properties.get("chunk_id")),
-                document_id=cast(str,obj.properties.get("document_id")),
-                notebook_id=cast(str,obj.properties.get("notebook_id")),
-                content=cast(str,obj.properties.get("content")),
-                position_type=SourceType(obj.properties.get("position_type")),
-                page_number=cast(int,obj.properties.get("page_number")),
-                paragraph_index=cast(int,obj.properties.get("paragraph_index")),
-                slide_number=cast(int,obj.properties.get("slide_number")),
-                timestamp_seconds=cast(float,obj.properties.get("timestamp_seconds")),
-                metadata=cast(dict,json.loads(cast(str,obj.properties.get("metadata") or "{}"))),
-                source_name=cast(str,obj.properties.get("source_name"))
+            raise RetrievalError(
+                f"Failed to retrieve chunks from Weaviate: {e}:"
+            ) from e
+        child_chunk_list = []
+        for chunk in response_chunks.objects:
+            child_chunk = ChildChunk(
+                child_id=cast(str, chunk.properties["child_id"]),
+                parent_id=cast(str, chunk.properties["parent_id"]),
+                document_id=cast(str, chunk.properties["document_id"]),
+                notebook_id=cast(str, chunk.properties["notebook_id"]),
+                content=cast(str, chunk.properties["content"]),
+                source_type=SourceType(cast(str, chunk.properties["source_type"])),
+                source_name=cast(str, chunk.properties["source_name"]),
+                source_identifier=cast(str, chunk.properties["source_identifier"])
             )
+            child_chunk_list.append(child_chunk)
+        return child_chunk_list
 
-            vector = obj.vector
-            if isinstance(vector,dict):
-                vector = vector.get("default")
+    def get_parents(self, children_list: list[ChildChunk], limit: int = 5) -> list[ParentChunk]:
+        parent_collection = self.client.collections.get("ParentChunks")
+        parents_id_set: set[str] = set()
+        parent_ids: list[str] = []
 
-            results.append(chunk)
-            result_vectors.append(cast(list[float],vector))
+        if limit <= 0:
+            return []
 
-        final_chunks = self._select_with_mmr(
-            results=results,
-            result_vectors=result_vectors,
-            query_vector=embedding,
-            limit=limit,
-            lambda_val=0.75,
-        )
+        for child in children_list:
+            if child.parent_id in parents_id_set:
+                continue
+            parents_id_set.add(child.parent_id)
+            parent_ids.append(child.parent_id)
+            if len(parent_ids) == limit:
+                break
 
-        return final_chunks
+        if not parent_ids:
+            return []
+
+        try:
+            response = parent_collection.query.fetch_objects_by_ids(parent_ids, limit=len(parent_ids))
+        except Exception as error:
+            raise RetrievalError(f"Failed to fetch parent chunks: {error}") from error
+
+        parent_chunk_list: list[ParentChunk] = []
+
+        ordered_parents = []
+
+        for parent_id in parent_ids:
+            for parent in response.objects:
+                if parent.properties["parent_id"]==parent_id:
+                    ordered_parents.append(parent)
+                    break
+            else:
+                raise RetrievalError(f"Parent chunk not found: {parent_id}")
+
+        for parent in ordered_parents:
+            properties = dict(parent.properties)
+            properties["blocks"] = json.loads(cast(str, properties["blocks"]))
+            properties["locations"] = json.loads(cast(str, properties["locations"]))
+            parent_chunk_list.append(ParentChunk.model_validate(properties))
+
+        return parent_chunk_list
+        
 
         

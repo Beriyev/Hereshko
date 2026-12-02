@@ -19,12 +19,7 @@ class L1Tests(unittest.IsolatedAsyncioTestCase):
         self.service.retrieve_chunks.return_value = self.chunks
         self.embed = self.patch("embed_queries", return_value=[0.1])
         self.notebook = self.patch("get_notebook", return_value={"source_count": 2})
-        self.web = self.patch("gather_web_sources", new_callable=AsyncMock, return_value=[])
         self.generate = self.patch("generate_answer", return_value=self.response)
-        self.patch("print")
-        trace = patch.object(l1.traceback, "print_exception")
-        trace.start()
-        self.addCleanup(trace.stop)
 
     def patch(self, name, **kwargs):
         patcher = patch.object(l1, name, **kwargs)
@@ -38,9 +33,8 @@ class L1Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, self.response)
         self.embed.assert_called_once_with("Question")
         self.service.retrieve_chunks.assert_called_once_with(
-            query="Question", embedding=[0.1], limit=10, candidate_limit=20, notebook_id="notebook"
+            query="Question", embedding=[0.1], limit=20, candidate_limit=20, notebook_id="notebook"
         )
-        self.web.assert_not_awaited()
         self.generate.assert_called_once_with(
             chat_request=self.request, retrieved_chunks=self.chunks, history=history
         )
@@ -50,31 +44,11 @@ class L1Tests(unittest.IsolatedAsyncioTestCase):
         await l1.answer_l1(self.request, self.service)
         self.assertEqual(self.service.retrieve_chunks.call_args.kwargs["candidate_limit"], 24)
 
-    async def test_explicit_web_search_combines_sources(self):
-        self.request.web_search = True
-        web_chunks = [Mock()]
-        self.web.return_value = web_chunks
-        await l1.answer_l1(self.request, self.service)
-        self.web.assert_awaited_once_with(
-            query="Question", context_chunks=self.chunks, notebook_id="notebook", force_web=True
-        )
-        self.assertEqual(self.generate.call_args.kwargs["retrieved_chunks"], self.chunks + web_chunks)
-
-    async def test_web_off_does_not_search_even_with_empty_retrieval(self):
+    async def test_empty_retrieval(self):
         self.service.retrieve_chunks.return_value = []
-        self.web.side_effect = RuntimeError("offline")
         result = await l1.answer_l1(self.request, self.service)
         self.assertIs(result, self.response)
-        self.web.assert_not_awaited()
         self.assertEqual(self.generate.call_args.kwargs["retrieved_chunks"], [])
-
-    async def test_forced_web_failure_preserves_503(self):
-        self.request.web_search = True
-        self.web.side_effect = RuntimeError("offline")
-        with self.assertRaises(HTTPException) as caught:
-            await l1.answer_l1(self.request, self.service)
-        self.assertEqual(caught.exception.status_code, 503)
-        self.generate.assert_not_called()
 
     async def test_stage_failures_preserve_error_responses(self):
         for mocked, error, prefix in (

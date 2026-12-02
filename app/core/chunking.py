@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from app.core.normalization import SourceType
+from pydantic import BaseModel,Field
+from app.core.normalization import Block,SourceType,SourceLocation
 
 class Chunk(BaseModel):
     chunk_id: str
@@ -13,3 +13,25 @@ class Chunk(BaseModel):
     slide_number: int | None = None
     metadata: dict = {}
     source_name: str | None = None
+
+class ParentChunk(BaseModel):
+    parent_id: str
+    document_id: str
+    notebook_id: str
+    content: str
+    source_type: SourceType
+    source_name: str
+    source_identifier: str
+    blocks: list[Block] = Field(default_factory=list)
+    locations: list[SourceLocation] = Field(default_factory=list)
+
+
+class ChildChunk(BaseModel):
+    child_id: str
+    parent_id: str
+    document_id: str
+    notebook_id: str
+    content: str
+    source_type: SourceType
+    source_name: str
+    source_identifier: str

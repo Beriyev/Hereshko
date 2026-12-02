@@ -23,8 +23,8 @@ async def main():
                 await route.fulfill(path=str(path)) if path.is_file() else await route.fulfill(status=404)
             elif url.hostname == "localhost":
                 if url.path.endswith("/chat/l1"):
-                    await route.fulfill(json={"answer": "A fact [1] and another [2].", "sources": [
-                        {"marker": 1, "source_name": "Paper", "source_type": "pdf", "page_number": 3, "content": "Paper excerpt"},
+                    await route.fulfill(json={"answer": "A fact ||[1]|| and another ||[2]||.", "sources": [
+                        {"marker": 1, "source_name": "Paper", "source_type": "pdf", "locations": [{"page_number": 3}, {"page_number": 4}], "content": "Paper excerpt"},
                         {"marker": 2, "source_name": "Video", "source_type": "youtube", "timestamp_seconds": 0, "source_url": "https://example.com/watch", "content": "Video excerpt"},
                     ]})
                 elif url.path.endswith("/sources"):
@@ -45,7 +45,7 @@ async def main():
         await buttons.first.click()
         await expect(page.locator("#sourcePreviewTitle")).to_have_text("Paper")
         await expect(page.locator("#sourcePreviewText")).to_have_text("Paper excerpt")
-        await expect(page.locator("#sourcePreviewMetadata")).to_have_text("PDF · Page 3")
+        await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Pages 3, 4")
         await page.locator("#closeSourcePreview").click()
         await buttons.nth(1).click()
         await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Timestamp 0:00")

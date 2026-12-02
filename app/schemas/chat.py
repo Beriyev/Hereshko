@@ -1,12 +1,12 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Literal
+from app.core.normalization import SourceLocation
 
 
 class ChatRequest(BaseModel):
     notebook_id: str
     query: str
     session_id: str | None = None
-    web_search: bool = False
     mode: Literal["l1", "l2"] = "l1"
 
 class Citation(BaseModel):
@@ -15,6 +15,7 @@ class Citation(BaseModel):
     content: str
     source_type: str
     source_name: str | None = None
+    locations: list[SourceLocation] = Field(default_factory=list)
     page_number: int | None = None
     paragraph_index: int | None = None
     slide_number: int | None = None

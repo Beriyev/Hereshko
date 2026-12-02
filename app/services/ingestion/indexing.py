@@ -1,43 +1,41 @@
-from app.clients.weaviate_client import get_weaviate_service
-from app.core.exceptions import IngestionError
 from app.core.normalization import Document
-from app.services.rag.chunker import chunker
-from app.services.rag.embeddings import embed_texts
-from app.storage.database import save_source
-from app.storage.persistence import persist_document
+from app.services.rag.chunker import build_children, build_parents
+from app.services.rag.embeddings import embed_children
+from app.services.rag.weaviate_service import WeaviateService
+from app.core.exceptions import IngestionError
 
-def index_document(document: Document) -> Document:
+def index_document(document: Document, weaviate_service: WeaviateService) -> None:
+    parents = build_parents(document=document)
+    if not parents:
+        raise IngestionError("The document has no parent chunks.")
+
+    parent_ids = []
+    child_ids = []
+
     try:
-        persist_document(document=document)
+        for parent in parents:
+            children = build_children(parent=parent)
+            if not children:
+                raise IngestionError("A parent produced no child chunks.")
 
-        chunks = chunker(document=document)
+            embeddings = embed_children(children=children)
+            if len(children) != len(embeddings):
+                raise IngestionError("The number of children and embeddings does not match.")
 
-        if not chunks:
-            raise IngestionError("No chunks could be created from the document.")
-
-        embedding_texts = [
-            f"""
-            Source Title: {document.title}
-            Source Type: {document.source_type}
-
-            Content: {chunk.content}
-            """
-            for chunk in chunks
-        ]
-
-        embeddings = embed_texts(embedding_texts)
-
-        get_weaviate_service().insert_chunks(
-            document=document,
-            chunks=chunks,
-            embeddings=embeddings
-        )
-
-        save_source(document=document)
-        return document
-    except IngestionError:
+            parent_ids.append(parent.parent_id)
+            weaviate_service.insert_parent(parent=parent)
+            for child, embedding in zip(children, embeddings):
+                child_ids.append(child.child_id)
+                weaviate_service.insert_child(child=child, embedding=embedding)
+    except Exception as error:
+        try:
+            parent_collection = weaviate_service.client.collections.get("ParentChunks")
+            child_collection = weaviate_service.client.collections.get("ChildChunks")
+            for child_id in child_ids:
+                child_collection.data.delete_by_id(child_id)
+            for parent_id in parent_ids:
+                parent_collection.data.delete_by_id(parent_id)
+        except Exception as cleanup_error:
+            raise IngestionError(f"Indexing failed: {error}. Cleanup also failed: {cleanup_error}") from error
         raise
-    except Exception as e:
-        raise IngestionError(
-            f"Failed to index document: {e}"
-        ) from e
+

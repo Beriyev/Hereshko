@@ -2,7 +2,7 @@
 
 Hereshko is a local study and research workspace. Organize documents, websites, and YouTube videos into notebooks, then ask questions with answers grounded in retrieved sources and numbered citations.
 
-**Current scope: V1.** The application uses RAG with hybrid retrieval, reranking, and diversity selection.
+**Current scope: V1.** The application uses RAG with hybrid retrieval.
 
 ## What V1 includes
 
@@ -26,7 +26,7 @@ Hereshko is a local study and research workspace. Organize documents, websites, 
 
 L2 sends progress events to the frontend, which displays the planned questions, their status, intermediate answers, and the final response. The planner is instructed to generate 1–6 questions depending on the request.
 
-Both modes support recent conversation context and an explicit **Web Search** toggle. With Web Search off, retrieval uses notebook sources. With it on, an MCP research agent searches the web and scrapes selected pages, adding the resulting evidence to the answer context. MCP failures in this mode are surfaced rather than silently dropping web research.
+Both modes support recent conversation context and retrieve from notebook sources.
 
 ### Citations and formatted answers
 
@@ -118,9 +118,7 @@ flowchart TB
 
     subgraph chat["L1 / L2 chat"]
         query["Embed query"] --> retrieve["Hybrid retrieval"]
-        retrieve --> rank["Reranker and MMR"]
-        rank --> answer["OpenRouter · cited answers"]
-        research["Optional MCP web research\nDuckDuckGo and page scraping"] --> answer
+        retrieve --> answer["OpenRouter · cited answers"]
     end
 
     subgraph studio["Studio"]
@@ -130,7 +128,6 @@ flowchart TB
 
     api --> extract
     api --> query
-    api -. "Web Search enabled" .-> research
     api --> graphweaver
     api --> tests
     api <--> metadata
@@ -180,14 +177,22 @@ flowchart TD
 | Query embeddings | BGE retrieval instruction prepended to the query |
 | Vector store | Local Weaviate `Chunks` collection with application-provided vectors |
 | Hybrid search | Keyword and vector search with `alpha=0.6`, filtered by notebook ID |
-| Reranker | `cross-encoder-ms-marco-MiniLM-L-6-v2` in a separate Docker service |
-| Diversity selection | Maximum marginal relevance (MMR), `lambda=0.75` |
 | L1 context | Up to 10 chunks from 20 candidates, or 24 candidates when the notebook has more than 5 sources |
 | L2 subanswer context | Up to 10 chunks from 20 candidates per subquestion |
 | Answer model | OpenRouter model configured by `OPENROUTER_CHAT_MODEL`; current default is `qwen/qwen3.8-27b` |
 | Transcription model | `whisper-large-v3-turbo` through Groq |
 
 Extraction boundaries preserve source positions while chunking. Embedding inputs include the source title, source type, and chunk text. Source records are saved after their chunks have been inserted into Weaviate.
+
+### Planned parent–child chunking
+
+The planned retrieval design indexes smaller child chunks and associates each child with a larger parent passage. Hybrid search will retrieve child candidates, and Jina Reranker v3.5 will rerank the full candidate set against the query. The initial target is 20 child candidates and up to 7 unique parents for answer context.
+
+Each parent's score will be the highest reranker score among its retrieved children. Parents will then be deduplicated and ranked by that score before their text and citation metadata are returned. The system must rerank the full child candidate set before selecting parents: selecting only the top 7 children first could leave fewer than 7 unique parents. Even with 20 candidates, fewer than 7 unique parents may be available.
+
+This design assumes that a highly relevant child is a useful signal that its parent contains relevant surrounding context. That is not guaranteed: nearby text may be unrelated or qualify the matching passage. Parent boundaries should therefore preserve coherent context, and retrieval should be evaluated on representative questions, including comparisons that require evidence from multiple parents. The highest-child score is the initial rule; combining child scores can be evaluated later if it improves retrieval quality.
+
+Parent–child chunking, parent scoring, and the reranking flow described here are planned and are not yet part of the current retrieval pipeline.
 
 Before chunking and indexing, each extracted `Document` is saved as JSON under `data/persist/<document_id>/document.json`. GraphWeaver loads this file, sends its content to OpenRouter, and returns a flat list of nodes with IDs, parent IDs, titles, and summaries. The frontend assembles the tree from those parent links; the root has `parent_id: null`.
 
@@ -212,13 +217,12 @@ The bundled launcher targets Windows and PowerShell. Python dependencies are def
 - Docker Desktop with Docker Compose.
 - A Groq API key for YouTube transcription.
 - An OpenRouter API key for chat, notebook overviews, GraphWeaver, and TestWeaver.
-- An NVIDIA GPU with working Docker GPU support for the bundled reranker configuration. Compose requests all GPUs and enables CUDA for that service.
 - LibreOffice for PPTX ingestion.
 - FFmpeg and Deno for the YouTube ingestion path, available on `PATH` or through the supported Deno configuration.
 - Playwright Chromium for the website rendering fallback.
 - Internet access for initial model downloads, remote model calls, website research, and YouTube processing. The frontend also loads formatting libraries from a CDN.
 
-Embeddings default to CUDA and fall back to CPU when PyTorch reports CUDA unavailable. PaddleOCR chooses GPU when available and otherwise CPU. These application fallbacks do not change the GPU requirements of the supplied reranker container.
+Embeddings default to CUDA and fall back to CPU when PyTorch reports CUDA unavailable. PaddleOCR chooses GPU when available and otherwise CPU.
 
 ### Configure the environment
 
@@ -238,8 +242,6 @@ OPENROUTER_STUDY_MODEL=google/gemini-3.5-flash-lite
 EMBEDDING_MODEL=BAAI/bge-large-en-v1.5
 EMBEDDING_DEVICE=cuda
 EMBEDDING_BATCH_SIZE=8
-MCP_SERVER_URL=http://127.0.0.1:8765/mcp
-WEB_TOOL_MAX_ITERATIONS=2
 YT_JS_RUNTIME=deno
 ```
 
@@ -266,14 +268,13 @@ Open Docker Desktop and wait until it is running, then execute:
 .\start.ps1
 ```
 
-The launcher syncs dependencies, adds installed CUDA runtime directories to the process environment, starts the Compose services, launches the MCP server, API, and frontend in separate PowerShell windows, and opens the app. Its frontend command uses the Windows `py` launcher.
+The launcher syncs dependencies, adds installed CUDA runtime directories to the process environment, starts the Compose services, launches the API and frontend in separate PowerShell windows, and opens the app. Its frontend command uses the Windows `py` launcher.
 
 | Service | Address |
 | --- | --- |
 | Frontend / notebook library | http://localhost:4173 |
 | FastAPI | http://localhost:8000 |
 | Interactive API documentation | http://localhost:8000/docs |
-| MCP web tools | http://127.0.0.1:8765/mcp |
 | Weaviate HTTP | http://localhost:8080 |
 | Weaviate gRPC | localhost:50051 |
 
@@ -281,7 +282,6 @@ For manual startup, run Compose from the root and keep each long-running command
 
 ```powershell
 docker compose up -d
-uv run python -m app.mcp_server
 uv run uvicorn app.main:app --reload --port 8000
 uv run python -m http.server 4173 --directory frontend
 ```
@@ -297,7 +297,6 @@ To stop manually launched servers, press Ctrl+C in their terminals. To stop the 
 3. Wait for indexing to complete and check the source cards for errors.
 4. Read or refresh the introductory overview.
 5. Ask a question in L1, or switch to L2 for a question that benefits from decomposition.
-6. Enable Web Search when you want additional evidence from the web.
 7. Open the numbered citation buttons to inspect the supporting text.
 8. Open **Graphweaver**, select a source, and generate a mind map. Expand its branches, inspect concept summaries, or send a selected concept's prompt to chat.
 
@@ -364,37 +363,33 @@ Example L1 request:
   "notebook_id": "your-notebook-id",
   "query": "Compare the approaches described in my sources.",
   "session_id": "optional-session-id",
-  "web_search": false,
   "mode": "l1"
 }
 ```
 
 Use `/chat/l2` for L2; the endpoint determines execution mode. Its newline-delimited events include `planning`, `planned`, `answering`, `answered`, `synthesizing`, `done`, and `error`. The `done` event contains `answer` and `sources`. Progress streaming is separate from token streaming: completed model responses are revealed with a frontend animation.
 
-The MCP service exposes `web_search` through DuckDuckGo and `scrape_page` through the shared website scraper. Its search results and page text become temporary evidence chunks for the current answer, rather than automatically saved notebook sources.
 
 ## Project layout
 
 ```text
 app/
   api/                 Chat, ingestion, notebook, and GraphWeaver routes
-  clients/             OpenRouter, Groq, Weaviate, and MCP connections
+  clients/             External service connections
   core/                Documents, chunks, notebooks, conversations, errors
   schemas/             API request and response models
   services/
     ingestion/         Source extractors and indexing
     rag/               Chunking, embeddings, retrieval, L1/L2, citations
     scraper/           HTTP/browser fetching, extraction, crawling
-    search/            DuckDuckGo search
     video/             YouTube audio download and transcription
     graphweaver/       OpenRouter mind-map generation from persisted sources
   storage/             SQLite metadata, extracted document JSON, overview cache
   main.py              FastAPI entry point
-  mcp_server.py        MCP web tools entry point
 frontend/              Static notebook library and workspace
 data/                  Local SQLite database and persisted extractions
 tests/                 Regression tests, smoke scripts, retrieval benchmarks
-docker-compose.yml     Weaviate and GPU reranker services
+docker-compose.yml     Weaviate service
 pyproject.toml         Python dependencies and uv index configuration
 uv.lock                Dependency lockfile
 start.ps1              Windows development launcher
@@ -405,7 +400,7 @@ start.ps1              Windows development launcher
 Run commands from the repository root. Targeted Python regression checks include:
 
 ```powershell
-uv run python -m unittest tests.test_citations tests.test_l1 tests.test_l2_planner tests.test_l2_citation_start tests.test_web_search_modes
+uv run python -m unittest tests.test_citations tests.test_l1 tests.test_l2_planner tests.test_l2_citation_start
 uv run python -m unittest tests.test_notebook_routes tests.test_notebook_summary tests.test_summary_generation tests.test_youtube_downloader
 uv run python -m unittest tests.test_chunker
 ```
@@ -429,7 +424,7 @@ uv run python -m tests.test_graphweaver_frontend
 
 They cover generation requests, loading-dot visibility, compact layout, nested connectors, label sizing and centering, depth shading, branch controls, scrolling, zoom, dragging, retries, cached maps, mobile layout, and reduced motion. The check also writes preview screenshots to a temporary directory.
 
-The repository also contains scraper checks, live ingestion smoke scripts, and read-only retrieval benchmarks. Live smoke scripts can create indexed sample data and require running services. The benchmark modules use existing indexed sources and local models; they measure dense retrieval and MMR rather than the full hybrid/reranker/answer pipeline.
+The repository also contains scraper checks, live ingestion smoke scripts, and read-only retrieval benchmarks. Live smoke scripts can create indexed sample data and require running services. The benchmark modules use existing indexed sources and local models; they measure dense retrieval rather than the full hybrid retrieval and answer pipeline.
 
 ```powershell
 uv run python -m tests.benchmark_chunking
@@ -455,13 +450,11 @@ uv run python -m tests.benchmark_retrieval_counts
 | Symptom | Check |
 | --- | --- |
 | Launcher stops at the Docker check | Start Docker Desktop and wait for `docker info` to succeed. |
-| Retrieval or indexing cannot connect | Check `docker compose ps` and the Weaviate/reranker logs; confirm HTTP port 8080 and gRPC port 50051 are available. |
-| GPU reranker fails to start | Check Docker GPU support and the NVIDIA driver. A CPU container configuration requires changing Compose explicitly. |
+| Retrieval or indexing cannot connect | Check `docker compose ps` and the Weaviate logs; confirm HTTP port 8080 and gRPC port 50051 are available. |
 | Chat or overview generation fails | Check `OPENROUTER_API_KEY`, configured model access, and the backend error output. |
 | GraphWeaver reports no saved extracted content | Upload the file or add the website/video again, then select the new source. Older indexed sources do not have persisted extraction files. |
 | GraphWeaver generation fails | Check `OPENROUTER_API_KEY` and `OPENROUTER_STUDY_MODEL`. For 429, check quota; for 503 or 504, retry later. Restart the backend after configuration changes. |
 | GraphWeaver still shows an older layout | Hard-refresh the frontend with Ctrl + Shift + R, then reopen the map. |
-| Web Search fails | Confirm `app.mcp_server` is running and `MCP_SERVER_URL` points to its `/mcp` endpoint. |
 | PPTX ingestion fails | Check LibreOffice discovery, PaddleOCR dependencies, and CUDA runtime paths; use the Windows launcher. |
 | YouTube processing fails | Check FFmpeg, Deno, Groq transcription access, and any reported authentication/cookie failure. |
 | Website rendering fallback fails | Install Playwright Chromium and check whether the page can be fetched without authentication. |
@@ -472,5 +465,5 @@ The frontend defaults to `http://localhost:8000`. To override it, set `window.HE
 
 ## Roadmap
 
-**V1 — current baseline:** notebook management, source ingestion and extraction persistence, conventional RAG, L1/L2 research, optional MCP web evidence, citations, introductory overviews, formatted answers, and GraphWeaver mind maps.
+**V1 — current baseline:** notebook management, source ingestion and extraction persistence, conventional RAG, L1/L2 research, citations, introductory overviews, formatted answers, and GraphWeaver mind maps.
 

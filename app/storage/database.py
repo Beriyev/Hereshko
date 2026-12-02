@@ -3,7 +3,6 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.core.chat import ChatMessage, ChatRole
 from app.core.normalization import Document
 
 
@@ -51,20 +50,46 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_sources_notebook_id
             ON sources(notebook_id);
 
-            CREATE TABLE IF NOT EXISTS chat_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+            DROP TABLE IF EXISTS chat_messages;
+
+            CREATE TABLE IF NOT EXISTS chat_window (
+                pair_id INTEGER PRIMARY KEY AUTOINCREMENT,
                 notebook_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
-                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                message TEXT NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
 
                 FOREIGN KEY (notebook_id)
                     REFERENCES notebooks(notebook_id)
                     ON DELETE CASCADE
             );
 
-            CREATE INDEX IF NOT EXISTS idx_chat_messages_session
-            ON chat_messages(notebook_id, session_id, id);
+            CREATE INDEX IF NOT EXISTS idx_chat_window_session
+            ON chat_window(notebook_id, session_id, pair_id);
+
+            CREATE TABLE IF NOT EXISTS chat_summaries (
+                summary_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                notebook_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                FOREIGN KEY (notebook_id)
+                    REFERENCES notebooks(notebook_id)
+                    ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_summaries_session
+            ON chat_summaries(notebook_id, session_id, summary_id);
+
+            CREATE TABLE IF NOT EXISTS notebook_overviews (
+                notebook_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                PRIMARY KEY (notebook_id, session_id),
+                FOREIGN KEY (notebook_id)
+                    REFERENCES notebooks(notebook_id)
+                    ON DELETE CASCADE
+            );
 
             """
         )
@@ -298,39 +323,91 @@ def get_notebooks() -> list[dict]:
         notebook_list.append(dict(notebook))
     return notebook_list
 
-def get_history(notebook_id: str, session_id: str) -> list[ChatMessage]:
-    history: list[ChatMessage] = []
-    with get_connection() as connection:
-        messages = connection.execute(
-            """
-                SELECT c.role, c.message, c.id
-                FROM chat_messages c
-                WHERE c.notebook_id = ? AND c.session_id = ?
-                ORDER BY c.id ASC
-            """,
-            (notebook_id,session_id)
-        )
-
-        for message in messages:
-            history.append(
-                ChatMessage(
-                    role=ChatRole(message["role"]),
-                    content=message["message"],
-                    id=message["id"]
-                )
-            )
-    return history
-
-def save_history(notebook_id: str, session_id: str, message: ChatMessage) -> int:
+def save_exchange(notebook_id: str, session_id: str, question: str, answer: str) -> int:
     with get_connection() as connection:
         cursor = connection.execute(
-            """
-                INSERT INTO chat_messages(notebook_id,session_id,role,message)
-                VALUES (?,?,?,?)
-            """,
-            (notebook_id, session_id, message.role.value, message.content)
+            "INSERT INTO chat_window(notebook_id, session_id, question, answer) VALUES (?, ?, ?, ?)",
+            (notebook_id, session_id, question, answer),
         )
-        message_id = cursor.lastrowid
-        if message_id is None:
-            raise RuntimeError("SQLite did not assign a chat message ID")
-        return message_id
+        if cursor.lastrowid is None:
+            raise RuntimeError("SQLite did not assign a pair ID")
+        return cursor.lastrowid
+
+
+def get_window(notebook_id: str, session_id: str) -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT pair_id, question, answer FROM chat_window WHERE notebook_id = ? AND session_id = ? ORDER BY pair_id",
+            (notebook_id, session_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_chat_summaries(notebook_id: str, session_id: str) -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT summary_id, summary FROM chat_summaries WHERE notebook_id = ? AND session_id = ? ORDER BY summary_id",
+            (notebook_id, session_id),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_notebook_overview(notebook_id: str, session_id: str) -> dict | None:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT title, summary FROM notebook_overviews WHERE notebook_id = ? AND session_id = ?",
+            (notebook_id, session_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def save_notebook_overview(notebook_id: str, session_id: str, title: str, summary: str) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            """INSERT INTO notebook_overviews(notebook_id, session_id, title, summary)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(notebook_id, session_id)
+               DO UPDATE SET title = excluded.title, summary = excluded.summary""",
+            (notebook_id, session_id, title, summary),
+        )
+
+
+def save_window_summary(notebook_id: str, session_id: str, summary: str, pair_ids: list[int]) -> None:
+    with get_connection() as connection:
+        for pair_id in pair_ids:
+            cursor = connection.execute(
+                "DELETE FROM chat_window WHERE notebook_id = ? AND session_id = ? AND pair_id = ?",
+                (notebook_id, session_id, pair_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("A summarized pair was already removed.")
+        connection.execute(
+            "INSERT INTO chat_summaries(notebook_id, session_id, summary) VALUES (?, ?, ?)",
+            (notebook_id, session_id, summary),
+        )
+
+
+def save_combined_summary(notebook_id: str, session_id: str, summary: str, summary_ids: list[int]) -> None:
+    if not summary_ids:
+        raise ValueError("No summary blocks were provided.")
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "UPDATE chat_summaries SET summary = ? WHERE notebook_id = ? AND session_id = ? AND summary_id = ?",
+            (summary, notebook_id, session_id, summary_ids[0]),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("A summarized block was already removed.")
+        for summary_id in summary_ids[1:]:
+            cursor = connection.execute(
+                "DELETE FROM chat_summaries WHERE notebook_id = ? AND session_id = ? AND summary_id = ?",
+                (notebook_id, session_id, summary_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("A summarized block was already removed.")
+
+
+def delete_chat_session(notebook_id: str, session_id: str) -> None:
+    with get_connection() as connection:
+        connection.execute("DELETE FROM chat_window WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))
+        connection.execute("DELETE FROM chat_summaries WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))
+        connection.execute("DELETE FROM notebook_overviews WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))

@@ -35,18 +35,11 @@ docker compose up -d
 $venvPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 
 if (Test-Path -LiteralPath $venvPython) {
-    $backendCommand = "& '$venvPython' -m uvicorn app.main:app --reload --port 8000"
-    $mcpCommand = "& '$venvPython' -m app.mcp_server"
+    $backendCommand = "& '$venvPython' -m uvicorn app.main:app --reload --reload-dir app --port 8000"
 } else {
-    $backendCommand = "`$env:UV_CACHE_DIR = '$uvCache'; uv run --project . uvicorn app.main:app --reload --port 8000"
-    $mcpCommand = "`$env:UV_CACHE_DIR = '$uvCache'; uv run --project . python -m app.mcp_server"
+    $backendCommand = "`$env:UV_CACHE_DIR = '$uvCache'; uv run --project . uvicorn app.main:app --reload --reload-dir app --port 8000"
 }
 $frontendCommand = "py -m http.server 4173 --directory frontend"
-
-Write-Host "Starting MCP web tools on http://127.0.0.1:8765/mcp..." -ForegroundColor Cyan
-Start-Process powershell.exe `
-    -WorkingDirectory $PSScriptRoot `
-    -ArgumentList @("-NoExit", "-Command", $mcpCommand)
 
 Write-Host "Starting backend on http://localhost:8000..." -ForegroundColor Cyan
 Start-Process powershell.exe `

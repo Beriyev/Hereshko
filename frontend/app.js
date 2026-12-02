@@ -1,6 +1,11 @@
 const notebookId = new URLSearchParams(window.location.search).get("notebook_id");
 const apiBaseUrl = window.HERESHKO_API_URL || "http://localhost:8000";
-const sessionId = window.crypto?.randomUUID?.() || `session-${Date.now()}`;
+const sessionKey = `hereshko-session-${notebookId}`;
+let sessionId = sessionStorage.getItem(sessionKey);
+if (!sessionId) {
+  sessionId = window.crypto?.randomUUID?.() || `session-${Date.now()}`;
+  sessionStorage.setItem(sessionKey, sessionId);
+}
 
 const mindMapCache = new Map();
 let mindMapSources = [];
@@ -15,7 +20,6 @@ const elements = {
   input: document.getElementById("chatInput"),
   modeButton: document.getElementById("modeButton"),
   modeLabel: document.getElementById("modeLabel"),
-  webSearchButton: document.getElementById("webSearchButton"),
   notebookTitle: document.getElementById("notebookTitle"),
   renameNotebook: document.getElementById("renameNotebook"),
   sourceCount: document.getElementById("sourceCount"),
@@ -46,7 +50,6 @@ const elements = {
 let isStreaming = false;
 let toastTimer;
 let savedNotebookTitle = "Untitled notebook";
-let webSearchMode = false;
 let chatMode = "l1";
 
 function showToast(message) {
@@ -63,6 +66,16 @@ function showBottomPanel(title, text, citation = null) {
   metadata.replaceChildren();
   const details = [];
   if (citation?.source_type) details.push(citation.source_type.toUpperCase());
+  if (citation?.locations?.length) {
+    const pages = [...new Set(citation.locations.map((location) => location.page_number).filter((value) => value != null))];
+    const slides = [...new Set(citation.locations.map((location) => location.slide_number).filter((value) => value != null))];
+    const paragraphs = [...new Set(citation.locations.map((location) => location.paragraph_index).filter((value) => value != null))];
+    const timestamps = [...new Set(citation.locations.map((location) => location.timestamp_seconds).filter((value) => value != null && Number.isFinite(value) && value >= 0))];
+    if (pages.length) details.push(`Pages ${pages.join(", ")}`);
+    if (slides.length) details.push(`Slides ${slides.join(", ")}`);
+    if (paragraphs.length) details.push(`Paragraphs ${paragraphs.join(", ")}`);
+    if (timestamps.length) details.push(`Timestamps ${timestamps.join(", ")}s`);
+  }
   if (citation?.page_number != null) details.push(`Page ${citation.page_number}`);
   if (citation?.paragraph_index != null) details.push(`Paragraph ${citation.paragraph_index}`);
   if (citation?.slide_number != null) details.push(`Slide ${citation.slide_number}`);
@@ -196,7 +209,7 @@ function renderFormattedText(target, text, citations = []) {
     marked.setOptions({ breaks: true, gfm: true });
     // Hereshko supports bold with **double asterisks** only. Remove stray
     // single markers before Markdown parsing so they cannot leak into output.
-    const normalizedMarkdown = text.replace(/(?<!\*)\*(?!\*)/g, "");
+    const normalizedMarkdown = text.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
     target.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
       USE_PROFILES: { html: true },
     });
@@ -204,7 +217,7 @@ function renderFormattedText(target, text, citations = []) {
     renderBasicFormatting(target, text);
   }
 
-  if (citations.length) decorateCitationMarkers(target, citations);
+  decorateCitationMarkers(target, citations);
   if (usedMarkdownRenderer) {
     decorateTables(target);
   }
@@ -235,7 +248,7 @@ function decorateTables(root) {
 }
 
 function renderBasicFormatting(target, text) {
-  const normalizedText = text.replace(/(?<!\*)\*(?!\*)/g, "");
+  const normalizedText = text.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
   const tokens = normalizedText.split(/(\*\*[\s\S]*?\*\*|\[\d+\])/g);
 
   tokens.forEach((token) => {
@@ -261,12 +274,12 @@ function decorateCitationMarkers(root, citations) {
   while ((current = walker.nextNode())) textNodes.push(current);
 
   textNodes.forEach((node) => {
-    if (!/\[\d+\]/.test(node.nodeValue)) return;
+    if (!/HERESHKOCITATION\d+TOKEN|\[\d+\]/.test(node.nodeValue)) return;
     if (node.parentElement?.closest("a, button, code, pre, script, style")) return;
 
     const fragment = document.createDocumentFragment();
-    node.nodeValue.split(/(\[\d+\])/g).forEach((part) => {
-      const match = part.match(/^\[(\d+)\]$/);
+    node.nodeValue.split(/(HERESHKOCITATION\d+TOKEN|\[\d+\])/g).forEach((part) => {
+      const match = part.match(/^HERESHKOCITATION(\d+)TOKEN$/) || part.match(/^\[(\d+)\]$/);
       const citation = match && citationByMarker.get(match[1]);
       if (citation) {
         const marker = document.createElement("button");
@@ -282,7 +295,7 @@ function decorateCitationMarkers(root, citations) {
         ));
         fragment.appendChild(marker);
       } else if (part) {
-        fragment.appendChild(document.createTextNode(part));
+        fragment.appendChild(document.createTextNode(part.startsWith("HERESHKOCITATION") && match ? `||[${match[1]}]||` : part));
       }
     });
 
@@ -439,7 +452,14 @@ async function refreshNotebookOverview(showSuccess = true) {
   elements.summaryText.classList.add("refreshing");
 
   try {
-    const payload = await apiRequest(`/notebooks/${notebookId}/summary`, {
+    const summaryUrl = `/notebooks/${notebookId}/summary?session_id=${encodeURIComponent(sessionId)}`;
+    const saved = await apiRequest(summaryUrl);
+    if (saved) {
+      elements.generatedTitle.textContent = saved.title;
+      renderFormattedText(elements.summaryText, saved.summary);
+      elements.summarySourceCount.textContent = saved.source_count;
+    }
+    const payload = await apiRequest(summaryUrl, {
       method: "POST",
     });
     elements.generatedTitle.textContent = "";
@@ -578,7 +598,6 @@ async function submitPrompt(prompt) {
 
   isStreaming = true;
   elements.modeButton.disabled = true;
-  elements.webSearchButton.disabled = true;
   elements.empty?.remove();
   createMessage("user", cleanPrompt);
   elements.input.value = "";
@@ -591,7 +610,6 @@ async function submitPrompt(prompt) {
       notebook_id: notebookId,
       query: cleanPrompt,
       session_id: sessionId,
-      web_search: webSearchMode,
       mode: chatMode,
     };
     const payload = research ? await requestL2(body, research) : await apiRequest("/chat/l1", {
@@ -613,7 +631,6 @@ async function submitPrompt(prompt) {
     scrollToLatest();
     isStreaming = false;
     elements.modeButton.disabled = false;
-    elements.webSearchButton.disabled = false;
   }
 }
 
@@ -628,16 +645,6 @@ elements.modeButton.addEventListener("click", () => {
   elements.modeButton.setAttribute("aria-pressed", String(chatMode === "l2"));
   elements.modeLabel.textContent = chatMode.toUpperCase();
   showToast(`${chatMode.toUpperCase()} mode enabled`);
-});
-
-elements.webSearchButton.addEventListener("click", () => {
-  webSearchMode = !webSearchMode;
-  elements.webSearchButton.classList.toggle("active", webSearchMode);
-  elements.webSearchButton.setAttribute("aria-pressed", String(webSearchMode));
-  const label = webSearchMode ? "Web Search on" : "Web Search off";
-  elements.webSearchButton.setAttribute("aria-label", label);
-  elements.webSearchButton.title = label;
-  showToast(webSearchMode ? "Web Search enabled" : "Web Search disabled");
 });
 
 elements.input.addEventListener("input", autoResizeTextarea);
@@ -673,20 +680,25 @@ async function uploadFiles(files) {
 
   const sourceCards = document.querySelectorAll(".source-card").length;
   document.getElementById("sourceCount").textContent = sourceCards;
-  await Promise.all(pending.map(async ({ file, card }) => {
+  const results = await Promise.all(pending.map(async ({ file, card }) => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("notebook_id", notebookId);
     try {
-      await apiRequest("/ingest/upload", { method: "POST", body: formData });
+      const source = await apiRequest("/sources/prepared/upload", { method: "POST", body: formData });
+      card.querySelector("small").textContent = "Extracting and indexing";
+      await apiRequest(`/sources/prepared/${source.source_id}/extract`, { method: "POST" });
       card.querySelector("small").textContent = "Indexed";
+      return true;
     } catch (error) {
       card.querySelector("small").textContent = `Failed · ${error.message}`;
       showToast(`Could not index ${file.name}`);
+      return false;
     }
   }));
   await loadNotebook();
-  showToast(`${files.length} source${files.length === 1 ? "" : "s"} processed`);
+  const indexed = results.filter(Boolean).length;
+  showToast(`${indexed} of ${files.length} sources indexed`);
 }
 
 fileInput.addEventListener("change", () => {
@@ -712,46 +724,7 @@ uploadZone.addEventListener("drop", (event) => {
 });
 
 document.getElementById("addYoutube").addEventListener("click", async (event) => {
-  const input = document.getElementById("youtubeInput");
-  const button = event.currentTarget;
-  const box = document.getElementById("youtubeBox");
-  if (button.disabled) return;
-  if (!input.value.trim()) {
-    showToast("Paste a YouTube URL first");
-    input.focus();
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append("url", input.value.trim());
-  formData.append("notebook_id", notebookId);
-  box.classList.add("loading");
-  box.setAttribute("aria-busy", "true");
-  button.classList.add("loading");
-  button.disabled = true;
-  input.disabled = true;
-  try {
-    await apiRequest("/ingest/youtube", { method: "POST", body: formData });
-    const card = document.createElement("article");
-    card.className = "source-card";
-    card.innerHTML = `
-      <span class="file-icon video">YT</span>
-      <div><strong>YouTube video</strong><small>Transcript indexed</small></div>
-      <button class="source-menu" type="button" aria-label="Loading source" disabled>&#10005;</button>
-    `;
-    document.getElementById("sourceList").prepend(card);
-    await loadNotebook();
-    input.value = "";
-    showToast("YouTube source added");
-  } catch (error) {
-    showToast(`YouTube ingestion failed: ${error.message}`);
-  } finally {
-    box.classList.remove("loading");
-    box.setAttribute("aria-busy", "false");
-    button.classList.remove("loading");
-    button.disabled = false;
-    input.disabled = false;
-  }
+  showToast("YouTube ingestion is not available yet");
 });
 
 async function ingestWebsite(endpoint, triggerButton) {
@@ -779,14 +752,14 @@ async function ingestWebsite(endpoint, triggerButton) {
   triggerButton.classList.add("loading");
 
   try {
-    const payload = await apiRequest(endpoint, {
+    const source = await apiRequest(endpoint, {
       method: "POST",
       body: formData,
     });
+    await apiRequest(`/sources/prepared/${source.source_id}/extract`, { method: "POST" });
     await loadNotebook();
     input.value = "";
-    const count = payload.document_ids?.length || 1;
-    showToast(`${count} website source${count === 1 ? "" : "s"} indexed`);
+    showToast("Website source indexed");
   } catch (error) {
     showToast(`Website ingestion failed: ${error.message}`);
   } finally {
@@ -800,11 +773,11 @@ async function ingestWebsite(endpoint, triggerButton) {
 }
 
 document.getElementById("scrapeWebsite").addEventListener("click", (event) => {
-  ingestWebsite("/ingest/scrape", event.currentTarget);
+  ingestWebsite("/sources/prepared/website", event.currentTarget);
 });
 
 document.getElementById("crawlWebsite").addEventListener("click", (event) => {
-  ingestWebsite("/ingest/website", event.currentTarget);
+  showToast("Website crawling is not available yet");
 });
 
 document.getElementById("refreshSummary").addEventListener("click", async (event) => {

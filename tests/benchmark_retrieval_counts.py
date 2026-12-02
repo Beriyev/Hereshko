@@ -1,8 +1,8 @@
 """Read-only candidate/context sweep at 384/48; no Groq or index writes.
 
 Run: .venv/Scripts/python.exe -m tests.benchmark_retrieval_counts
-Uses the real embedder and MMR with notebook filters. Dense candidates only:
-this does not model Weaviate hybrid search, its reranker, or generated answers.
+Uses the real embedder with notebook filters. Dense candidates only:
+this does not model Weaviate hybrid search or generated answers.
 """
 import sys
 import time
@@ -12,7 +12,6 @@ import numpy as np
 from tests.benchmark_chunking import PROBES, normalized, read_documents
 from app.services.rag.chunker import chunker, get_token_count
 from app.services.rag.embeddings import get_embedding_model
-from app.services.rag.weaviate_service import WeaviateService
 
 
 COUNTS = [(12, 6), (16, 6), (24, 6), (32, 6),
@@ -71,17 +70,14 @@ def run():
         notebook_id = next(c.notebook_id for c in chunks if c.source_name.startswith(prefix) and c.page_number == page)
         allowed = np.array([i for i, c in enumerate(chunks) if c.notebook_id == notebook_id])
         rankings.append(allowed[np.argsort(-(matrix[allowed] @ vector))])
-    service = object.__new__(WeaviateService)
-    print("candidates provided evidence% single% multi% complete_questions% all_pages_hit% mean_context_tokens p95_context_tokens mmr_ms_per_query", flush=True)
+    print("candidates provided evidence% single% multi% complete_questions% all_pages_hit% mean_context_tokens p95_context_tokens selection_ms_per_query", flush=True)
     for candidate_count, provided in COUNTS:
         scores, complete, page_hits, contexts = [], [], [], []
         selection_seconds = 0
         for (_, labels), vector, ranked in zip(probes, query_vectors, rankings):
             candidates = ranked[:candidate_count]
             selection_started = time.perf_counter()
-            selected = service._select_with_mmr(
-                [chunks[i] for i in candidates], [matrix[i].tolist() for i in candidates],
-                vector.tolist(), limit=provided, lambda_val=0.75)
+            selected = [chunks[i] for i in candidates[:provided]]
             selection_seconds += time.perf_counter() - selection_started
             found = total = 0
             all_pages = True
