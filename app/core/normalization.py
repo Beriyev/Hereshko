@@ -2,6 +2,7 @@ from enum import Enum
 from pydantic import BaseModel, Field
 from datetime import datetime
 from typing import Literal
+from uuid import uuid4
 
 class SourceType(str, Enum):
     PDF = "pdf"
@@ -19,7 +20,8 @@ class SourceLocation(BaseModel):
 
 
 class Block(BaseModel):
-    type: Literal["heading", "text", "list", "code", "table"]
+    block_id: str = Field(default_factory=lambda: str(uuid4()))
+    type: Literal["heading", "text", "list", "code", "table", "image"]
     text: str
     heading_level: int | None = Field(default=None, ge=1, le=6)
     heading_path: list[str] = Field(default_factory=list)

@@ -166,12 +166,12 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function streamText(target, text, formatted = false, citations = []) {
+async function streamText(target, text, formatted = false, citations = [], images = {}) {
   target.replaceChildren();
   target.classList.add("stream-cursor", "streaming-reveal");
 
   if (formatted) {
-    renderFormattedText(target, text, citations);
+    renderFormattedText(target, text, citations, images);
     [...target.children].forEach((element) => element.classList.add("stream-block"));
   } else {
     const blocks = text.split(/\n{2,}/).filter((block) => block.trim());
@@ -200,8 +200,13 @@ async function streamText(target, text, formatted = false, citations = []) {
   [...target.children].forEach((element) => element.classList.remove("stream-block"));
 }
 
-function renderFormattedText(target, text, citations = []) {
+function renderFormattedText(target, text, citations = [], images = {}) {
   target.replaceChildren();
+  const imageMarkers = [];
+  const renderText = text.replace(/\|image\|([0-9a-f]{32}):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\|\/image\|/g, (marker, sourceId, blockId) => {
+    const index = imageMarkers.push({ marker, sourceId, blockId }) - 1;
+    return `HERESHKOIMAGE${index}TOKEN`;
+  });
   let usedMarkdownRenderer = false;
 
   if (window.marked && window.DOMPurify) {
@@ -209,14 +214,15 @@ function renderFormattedText(target, text, citations = []) {
     marked.setOptions({ breaks: true, gfm: true });
     // Hereshko supports bold with **double asterisks** only. Remove stray
     // single markers before Markdown parsing so they cannot leak into output.
-    const normalizedMarkdown = text.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
+    const normalizedMarkdown = renderText.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
     target.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
       USE_PROFILES: { html: true },
     });
   } else {
-    renderBasicFormatting(target, text);
+    renderBasicFormatting(target, renderText);
   }
 
+  if (imageMarkers.length) decorateImageMarkers(target, imageMarkers, images);
   decorateCitationMarkers(target, citations);
   if (usedMarkdownRenderer) {
     decorateTables(target);
@@ -235,6 +241,36 @@ function renderFormattedText(target, text, citations = []) {
   }
 }
 
+function decorateImageMarkers(root, markers, images) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+  for (const node of textNodes) {
+    const parts = node.nodeValue.split(/HERESHKOIMAGE(\d+)TOKEN/g);
+    if (parts.length === 1) continue;
+
+    const fragment = document.createDocumentFragment();
+    const literal = node.parentElement?.closest("a, button, code, pre, script, style, textarea");
+    parts.forEach((part, index) => {
+      const reference = index % 2 ? markers[Number(part)] : undefined;
+      if (!reference) {
+        fragment.appendChild(document.createTextNode(index % 2 ? `HERESHKOIMAGE${part}TOKEN` : part));
+      } else if (literal) {
+        fragment.appendChild(document.createTextNode(reference.marker));
+      } else if (Object.hasOwn(images, reference.blockId) && images[reference.blockId] === reference.sourceId) {
+        const image = document.createElement("img");
+        image.className = "chat-source-image";
+        image.alt = "Figure from the source document";
+        image.loading = "lazy";
+        image.src = `${apiBaseUrl}/sources/prepared/${reference.sourceId}/images/${reference.blockId}`;
+        fragment.appendChild(image);
+      }
+    });
+    node.replaceWith(fragment);
+  }
+}
+
 function decorateTables(root) {
   root.querySelectorAll("table").forEach((table) => {
     const container = document.createElement("div");
@@ -249,7 +285,11 @@ function decorateTables(root) {
 
 function renderBasicFormatting(target, text) {
   const normalizedText = text.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
-  const tokens = normalizedText.split(/(\*\*[\s\S]*?\*\*|\[\d+\])/g);
+  normalizedText.split("\n").forEach((line, index) => {
+    if (index) target.appendChild(document.createTextNode("\n"));
+    const heading = line.match(/^\s{0,3}(#{1,3})\s+(.+?)\s*#*\s*$/);
+    const container = heading ? document.createElement(`h${heading[1].length}`) : target;
+    const tokens = (heading ? heading[2] : line).split(/(\*\*[\s\S]*?\*\*|\[\d+\])/g);
 
   tokens.forEach((token) => {
     if (!token) return;
@@ -257,11 +297,13 @@ function renderBasicFormatting(target, text) {
     if (token.startsWith("**") && token.endsWith("**")) {
       const strong = document.createElement("strong");
       strong.textContent = token.slice(2, -2);
-      target.appendChild(strong);
+      container.appendChild(strong);
       return;
     }
 
-    target.appendChild(document.createTextNode(token));
+    container.appendChild(document.createTextNode(token));
+  });
+    if (heading) target.appendChild(container);
   });
 }
 
@@ -531,9 +573,9 @@ function createL2Panel(row) {
         question.item.classList.remove("is-searching");
         question.status.textContent = "Receiving answer…";
         if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          await streamText(question.answer, event.answer, true, event.sources || []);
+          await streamText(question.answer, event.answer, true, event.sources || [], event.images || {});
         }
-        renderFormattedText(question.answer, event.answer, event.sources || []);
+        renderFormattedText(question.answer, event.answer, event.sources || [], event.images || {});
         question.status.textContent = "Answered";
       } else if (event.type === "synthesizing") {
         heading.textContent = "L2 · Preparing final answer…";
@@ -620,8 +662,8 @@ async function submitPrompt(prompt) {
     const answer = payload.answer || "The notebook returned an empty answer.";
     bubble.classList.remove("typing-bubble");
     bubble.textContent = "";
-    await streamText(bubble, answer, true, payload.sources || []);
-    renderFormattedText(bubble, answer, payload.sources || []);
+    await streamText(bubble, answer, true, payload.sources || [], payload.images || {});
+    renderFormattedText(bubble, answer, payload.sources || [], payload.images || {});
   } catch (error) {
     research?.fail(error.message);
     bubble.classList.remove("typing-bubble");

@@ -88,11 +88,13 @@ Grounding and citations:
 - If the chunks do not contain enough information, say what is missing. Do not
   fill gaps with guesses or present an inference as a source statement.
 - If sources disagree, describe the disagreement and cite both sides.
+- When a source includes a relevant figure marker such as |image|<source_id>:<block_id>|/image|, prioritize including the figure. Copy its complete marker exactly near the supported explanation and cite the source. Never invent or alter an image ID.
 
 Formatting:
 - Use Markdown. Highlight important terms and conclusions with **bold**,
   without bolding whole paragraphs.
-- Organize longer answers with clear headings, short paragraphs, and lists when
+- Organize longer answers with Markdown headings such as ## Topic and
+  ### Subtopic, each on its own line. Use short paragraphs and lists when
   they make the answer easier to follow. Use '-' for bullet points and numbers
   for ordered steps. Do not use single asterisks for bullets or emphasis.
 - Use GitHub-flavored Markdown tables for comparisons or structured data when a
@@ -125,6 +127,15 @@ async def answer_l1(
         numbered_chunks[number] = chunk
         chunk_texts.append(f"Source {number}: {chunk.source_name}\n{chunk.content}")
 
+    image_map = {}
+
+    for chunk in chunks:
+        mapped_pairs = re.findall(r"\|image\|([0-9a-f]{32}):([0-9a-f-]{36})\|/image\|",chunk.content)
+        for pair in mapped_pairs:
+            block = pair[1]
+            source = pair[0]
+            image_map[block] = source
+
     memory = []
     if session_id:
         summaries = await asyncio.to_thread(get_chat_summaries, notebook_id, session_id)
@@ -138,6 +149,7 @@ async def answer_l1(
     sources_text = "\n\n".join(chunk_texts) or "No source chunks were retrieved."
     completion = await client.chat.completions.create(
         model=settings.openrouter_chat_model,
+        extra_body={"reasoning": {"enabled": False}},
         messages=[
             {"role": "system", "content": ANSWER_PROMPT},
             {
@@ -150,6 +162,13 @@ async def answer_l1(
     if not completion.choices or not completion.choices[0].message.content:
         raise ValueError("The model returned an empty answer.")
     answer = completion.choices[0].message.content
+
+    for pair in re.findall(r"\|image\|([0-9a-f]{32}):([0-9a-f-]{36})\|/image\|",answer):
+        block = pair[1]
+        source = pair[0]
+        if image_map.get(block) != source:
+            raise ValueError("Wrong Image source used.")
+
     citation_numbers = re.findall(r"\|\|\[(\d+)\]\|\|", answer)
     citations = []
     seen_numbers = set()
@@ -169,7 +188,7 @@ async def answer_l1(
             source_url=chunk.source_identifier if chunk.source_type.value == "website" else None,
         ))
 
-    response = ChatResponse(answer=answer, sources=citations)
+    response = ChatResponse(answer=answer, sources=citations, images=image_map)
     if session_id:
         await asyncio.to_thread(save_exchange, notebook_id, session_id, query, answer)
         try:

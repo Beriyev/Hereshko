@@ -25,3 +25,4 @@ class Citation(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     sources: list[Citation]
+    images: dict[str, str] = Field(default_factory=dict)

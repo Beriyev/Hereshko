@@ -3,6 +3,7 @@ import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 
 from app.clients.weaviate_client import get_weaviate_service
 from app.core.exceptions import IngestionError
@@ -11,8 +12,9 @@ from app.services.ingestion import mode_a, mode_b
 from app.services.ingestion.indexing import index_document
 from app.services.rag.weaviate_service import WeaviateService
 from app.storage.database import save_source
-from app.storage.persistence import persist_document
+from app.storage.persistence import document_directory, persist_document
 from app.storage.prepared_sources import PREPARED_SOURCES_DIR
+
 
 
 router = APIRouter(prefix="/sources/prepared", tags=["source extraction"])
@@ -35,18 +37,35 @@ async def extract_source(
 
     if source_type == "pdf":
         extractor = mode_a.ingest_pdf
+        try:
+            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename)
+        except IngestionError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
     elif source_type == "pptx":
         extractor = mode_a.ingest_pptx
+        try:
+            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename)
+        except IngestionError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
     elif source_type in ("docx", "txt", "website"):
         extractor = mode_b.extract
+        try:
+            document = await asyncio.to_thread(extractor, path, source_id.hex, metadata["notebook_id"], filename)
+        except IngestionError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
     else:
         raise HTTPException(status_code=400, detail="Unsupported source type.")
-
     try:
-        document = await asyncio.to_thread(extractor, path, source_id.hex, metadata["notebook_id"], filename)
         await asyncio.to_thread(index_document, document, weaviate_service)
         await asyncio.to_thread(persist_document, document)
         await asyncio.to_thread(save_source, document)
         return document
     except IngestionError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+@router.get("/{source_id}/images/{block_id}")
+async def access_image(source_id: UUID, block_id: UUID):
+    image_path = document_directory(source_id.hex) / "images" / f"{block_id}.png"
+    if not image_path.is_file():
+        raise HTTPException(status_code=404,detail="Image not found.")
+    return FileResponse(image_path, media_type="image/png")
