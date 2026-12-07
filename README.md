@@ -1,6 +1,6 @@
 # Hereshko
 
-Hereshko is a local study and research workspace. Organize documents, websites, and YouTube videos into notebooks, then ask questions with answers grounded in retrieved sources and numbered citations.
+Hereshko is a local study and research workspace. Organize documents and web pages into notebooks, then ask questions and inspect the source passages and figures behind each answer.
 
 **Current scope: V1.** The application uses RAG with hybrid retrieval.
 
@@ -11,33 +11,26 @@ Hereshko is a local study and research workspace. Organize documents, websites, 
 - Create, browse, search, sort, and rename notebooks from the notebook library.
 - Open a notebook with its own indexed sources and chat workspace.
 - Upload files through the picker or drag and drop.
-- Add YouTube videos, scrape a single web page, or crawl a website.
+- Add a single web page by URL.
 - Inspect source previews and the retrieved text behind citation buttons.
 - Remove one source or all sources from a notebook; removal deletes its indexed chunks and stored source records.
 - Generate and refresh an introductory notebook overview from stored source previews.
 - Use a monochrome interface with animated notebook navigation, loading indicators, answer reveals, and layouts for different screen sizes.
 
-### Two chat modes
+### Notebook chat
 
-| Mode | Behavior |
-| --- | --- |
-| **L1** | Retrieves relevant notebook chunks and generates one cited answer. |
-| **L2** | Plans focused subquestions, retrieves and answers each in sequence, then synthesizes a final answer while preserving citation numbers. |
-
-L2 sends progress events to the frontend, which displays the planned questions, their status, intermediate answers, and the final response. The planner is instructed to generate 1–6 questions depending on the request.
-
-Both modes support recent conversation context and retrieve from notebook sources.
+L1 retrieves and reranks passages from the open notebook, then generates a cited answer with recent conversation context. The frontend still contains an L2 research panel. The current FastAPI app exposes L1, and L2 research, website crawling, and YouTube ingestion are unavailable through the current app.
 
 ### Citations and formatted answers
 
-- Answers are prompted to cite factual claims with markers such as `[1]` and `[1][3]`.
+- Answers use numbered citation markers such as `||[1]||`, which the frontend renders as buttons.
 - Citation records include the retrieved text, source name and type, and available page, paragraph, slide, timestamp, or URL information.
 - Citation buttons open a preview of the supporting chunk.
 - Markdown is rendered through Marked and sanitized through DOMPurify; KaTeX renders supported math expressions.
 - Markdown tables and sanitized HTML tables display with clear headers, row shading, borders, and horizontal scrolling. Table scroll regions are keyboard focusable.
 - Formatted answers, including tables, render during the reveal animation. Answer prompts request Markdown tables rather than ASCII grids or tables inside code fences.
 
-Table support here is **answer rendering**. The ingestion pipeline does not yet extract and preserve native document tables as structured rows and cells.
+Relevant PDF and PPTX figures can appear inline in live L1 answers. The model receives a searchable description and an image marker, and the browser loads the original crop when its IDs match the answer’s image mapping.
 
 ### GraphWeaver mind maps
 
@@ -88,16 +81,14 @@ Tests stay in the open page's memory and survive closing and reopening the panel
 | Source | Current extraction path | Position metadata |
 | --- | --- | --- |
 | `.txt` | UTF-8 text | No page or paragraph positions |
-| `.pdf` | Page text extracted with pdfplumber | Page number |
-| `.docx` | Paragraph text extracted with python-docx | Paragraph index |
-| `.pptx` | LibreOffice renders slides to PDF; PaddleOCR recognizes the rendered text | Slide number |
+| `.pdf` | Docling extracts text, headings, tables, and figures with OCR available | Page number when available |
+| `.docx` | python-docx extracts paragraphs and flattens table cells into text | No page or paragraph positions |
+| `.pptx` | Docling reads slide content and embedded pictures. LibreOffice renders native charts when available. | Slide number when available |
 | Website: scrape | Fetch one page and extract its main text with Trafilatura | Source URL |
-| Website: crawl | Follow links within the starting domain, collecting up to 12 content-bearing pages | Source URL per page |
-| YouTube | Download audio with yt-dlp, process it with FFmpeg, and transcribe with Groq Whisper | Segment start timestamp and source URL |
 
 Website fetching starts with HTTP requests. A Playwright Chromium fallback is used when the returned page has no visible text after removing non-content tags; it is not a universal fallback for every JavaScript-heavy site or failed request.
 
-YouTube audio is split into 30-minute segments for transcription. Segment timestamps are offset back to their position in the full video. Temporary upload, rendering, and audio files are cleaned up after processing.
+Uploads are stored first, then extracted and indexed. For PDF and PPTX, Hereshko sends available figure crops to OpenRouter for descriptions and saves the crops as PNGs. A figure that receives an OpenRouter 402 keeps its original caption or a generic label. PDF formula enrichment is enabled in Docling. The application still needs to preserve the generated LaTeX during normalization.
 
 ## Architecture
 
@@ -107,18 +98,19 @@ flowchart TB
 
     subgraph ingestion["Source ingestion"]
         extract["Extract and normalize"] --> chunk["Chunk text"]
-        chunk --> embed["Embed chunks · BGE"]
+        chunk --> embed["Embed child chunks · Qwen3"]
     end
 
     subgraph storage["Storage"]
-        documents[("Persisted document JSON")]
+        documents[("Persisted document JSON and figures")]
         vectors[("Weaviate · chunks and embeddings")]
         metadata[("SQLite · notebooks and source metadata")]
     end
 
-    subgraph chat["L1 / L2 chat"]
+    subgraph chat["L1 chat"]
         query["Embed query"] --> retrieve["Hybrid retrieval"]
-        retrieve --> answer["OpenRouter · cited answers"]
+        retrieve --> rerank["Rerank children and load parents"]
+        rerank --> answer["OpenRouter · cited answers"]
     end
 
     subgraph studio["Studio"]
@@ -171,41 +163,27 @@ flowchart TD
 
 | Component | Configuration in the code |
 | --- | --- |
-| Chunking | Recursive splitting within extraction boundaries; 384 tokens with 48-token overlap |
-| Token counting | `Qwen/Qwen3.8-27B` tokenizer |
-| Embeddings | `BAAI/bge-large-en-v1.5`, normalized vectors, batch size 8 |
-| Query embeddings | BGE retrieval instruction prepended to the query |
-| Vector store | Local Weaviate `Chunks` collection with application-provided vectors |
+| Chunking | Parent passages target 1,500 tokens and preserve whole blocks. Text children target 256 tokens with zero overlap. Tables are indexed as individual children. |
+| Token counting | `Qwen/Qwen3-Embedding-4B` tokenizer |
+| Embeddings | `Qwen/Qwen3-Embedding-4B` in 4-bit precision, with normalized vectors truncated to 1,024 dimensions |
+| Query embeddings | The embedding model’s `query` prompt |
+| Vector store | Local Weaviate `ParentChunks` and `ChildChunks` collections |
 | Hybrid search | Keyword and vector search with `alpha=0.6`, filtered by notebook ID |
-| L1 context | Up to 10 chunks from 20 candidates, or 24 candidates when the notebook has more than 5 sources |
-| L2 subanswer context | Up to 10 chunks from 20 candidates per subquestion |
-| Answer model | OpenRouter model configured by `OPENROUTER_CHAT_MODEL`; current default is `qwen/qwen3.8-27b` |
-| Transcription model | `whisper-large-v3-turbo` through Groq |
+| L1 context | Retrieve up to 30 children, keep at most three per parent before reranking with `jinaai/jina-reranker-v3.5`, then load up to three distinct parents |
+| Answer model | `OPENROUTER_CHAT_MODEL` defaults to `deepseek/deepseek-v4.1-flash-1017` |
 
-Extraction boundaries preserve source positions while chunking. Embedding inputs include the source title, source type, and chunk text. Source records are saved after their chunks have been inserted into Weaviate.
-
-### Planned parent–child chunking
-
-The planned retrieval design indexes smaller child chunks and associates each child with a larger parent passage. Hybrid search will retrieve child candidates, and Jina Reranker v3.5 will rerank the full candidate set against the query. The initial target is 20 child candidates and up to 7 unique parents for answer context.
-
-Each parent's score will be the highest reranker score among its retrieved children. Parents will then be deduplicated and ranked by that score before their text and citation metadata are returned. The system must rerank the full child candidate set before selecting parents: selecting only the top 7 children first could leave fewer than 7 unique parents. Even with 20 candidates, fewer than 7 unique parents may be available.
-
-This design assumes that a highly relevant child is a useful signal that its parent contains relevant surrounding context. That is not guaranteed: nearby text may be unrelated or qualify the matching passage. Parent boundaries should therefore preserve coherent context, and retrieval should be evaluated on representative questions, including comparisons that require evidence from multiple parents. The highest-child score is the initial rule; combining child scores can be evaluated later if it improves retrieval quality.
-
-Parent–child chunking, parent scoring, and the reranking flow described here are planned and are not yet part of the current retrieval pipeline.
-
-Before chunking and indexing, each extracted `Document` is saved as JSON under `data/persist/<document_id>/document.json`. GraphWeaver loads this file, sends its content to OpenRouter, and returns a flat list of nodes with IDs, parent IDs, titles, and summaries. The frontend assembles the tree from those parent links; the root has `parent_id: null`.
+Embedding inputs include the source title and child text. Parent passages carry the original blocks and source locations. After indexing, the application persists the extracted document and saves its source record.
 
 ### Storage and session lifetime
 
 - **SQLite:** `data/hereshko.db` stores notebook records, source metadata, and the first 2,000 characters of each source as a preview.
 - **Weaviate:** the Docker volume `weaviate_data` stores chunk text, embeddings, and citation position metadata.
-- **Conversation history:** session history is not retained. The frontend creates a new session ID when the page loads.
-- **Notebook overview cache:** held in backend memory for L2 planning and invalidated when sources change.
-- **Persisted extractions:** `data/persist/<document_id>/document.json` keeps complete extracted text and metadata for GraphWeaver, even if later indexing fails. These files are ignored by Git; source deletion currently leaves them on disk.
+- **Conversation context:** SQLite stores a recent exchange window and summaries. The frontend keeps its session ID in browser session storage. Image mappings are returned with live answers.
+- **Notebook overviews:** saved in SQLite and invalidated when sources change.
+- **Persisted extractions:** `data/persist/<document_id>/document.json` stores normalized text and metadata after indexing succeeds. Figure crops live beside it in `images/<block_id>.png`. Source deletion currently leaves these files on disk.
 - **Mind maps:** cached in frontend memory for the open page; generated maps are not saved to the backend.
 - **TestWeaver:** tests and answers are held in frontend memory. Topic JSON is cached in backend memory by source and model; a shared list keeps the last 10 generated questions for repetition avoidance. Neither is persisted.
-- **Original uploads:** temporary uploaded files are still removed after processing. The persisted JSON contains extracted content, not the original PDF, DOCX, or PPTX.
+- **Prepared sources:** uploads and extracted website text stay in `data/prepared_sources/<source_id>/` alongside `source.json`.
 
 ## Local setup
 
@@ -215,37 +193,27 @@ The bundled launcher targets Windows and PowerShell. Python dependencies are def
 
 - Python 3.11 for the project environment and `uv` for dependency management.
 - Docker Desktop with Docker Compose.
-- A Groq API key for YouTube transcription.
-- An OpenRouter API key for chat, notebook overviews, GraphWeaver, and TestWeaver.
-- LibreOffice for PPTX ingestion.
-- FFmpeg and Deno for the YouTube ingestion path, available on `PATH` or through the supported Deno configuration.
+- An OpenRouter API key for chat, figure descriptions, notebook overviews, GraphWeaver, and TestWeaver.
+- LibreOffice for rendering native PowerPoint charts as images.
 - Playwright Chromium for the website rendering fallback.
 - Internet access for initial model downloads, remote model calls, website research, and YouTube processing. The frontend also loads formatting libraries from a CDN.
 
-Embeddings default to CUDA and fall back to CPU when PyTorch reports CUDA unavailable. PaddleOCR chooses GPU when available and otherwise CPU.
+The PDF converter and reranker select CUDA when available. The embedding model uses automatic device placement.
 
 ### Configure the environment
 
 Create or edit `.env` in the repository root. A minimal configuration is:
 
 ```dotenv
-GROQ_API_KEY=your_groq_api_key
 OPENROUTER_API_KEY=your_openrouter_api_key
 ```
 
 Useful optional settings and their current defaults:
 
 ```dotenv
-OPENROUTER_CHAT_MODEL=qwen/qwen3.8-27b
-GROQ_WHISPER_MODEL=whisper-large-v3-turbo
+OPENROUTER_CHAT_MODEL=deepseek/deepseek-v4.1-flash-1017
 OPENROUTER_STUDY_MODEL=google/gemini-3.5-flash-lite
-EMBEDDING_MODEL=BAAI/bge-large-en-v1.5
-EMBEDDING_DEVICE=cuda
-EMBEDDING_BATCH_SIZE=8
-YT_JS_RUNTIME=deno
 ```
-
-DeepSeek requests through OpenRouter are restricted to providers listed with FP4, MXFP4, NVFP4, FP8, or MXFP8 quantization. If no matching provider supports the request, OpenRouter returns an error rather than falling back to a different precision. Provider labels describe the hosted endpoint; the application does not quantize model weights locally.
 
 Restart the backend after changing settings. The current Weaviate client uses `connect_to_local()`; changing `WEAVIATE_URL` alone does not redirect that connection.
 
@@ -258,7 +226,7 @@ uv sync --locked
 uv run playwright install chromium
 ```
 
-The Windows dependency configuration uses CUDA builds of PyTorch and PaddlePaddle, with associated NVIDIA runtime packages. The first setup and first ingestion can take longer while dependencies and models download.
+The Windows dependency configuration includes CUDA builds of PyTorch. The first startup and first ingestion can take longer while models download and initialize.
 
 ### Start the application
 
@@ -286,23 +254,24 @@ uv run uvicorn app.main:app --reload --port 8000
 uv run python -m http.server 4173 --directory frontend
 ```
 
-On Windows, prefer `start.ps1` when using PaddleOCR so the launcher prepares the installed CUDA runtime paths. The API entry point is `app.main:app`; the root `main.py` is a placeholder.
+On Windows, `start.ps1` starts the local stack. The API entry point is `app.main:app`.
 
 To stop manually launched servers, press Ctrl+C in their terminals. To stop the launcher processes, close their server windows. Stop the containers with `docker compose down`, which retains the named data volume.
 
 ## Using Hereshko
 
 1. Open the frontend and create or select a notebook.
-2. Add sources through file upload, a YouTube URL, or the website scrape/crawl controls.
+2. Upload files or add a web page with the scrape control.
 3. Wait for indexing to complete and check the source cards for errors.
 4. Read or refresh the introductory overview.
-5. Ask a question in L1, or switch to L2 for a question that benefits from decomposition.
-7. Open the numbered citation buttons to inspect the supporting text.
-8. Open **Graphweaver**, select a source, and generate a mind map. Expand its branches, inspect concept summaries, or send a selected concept's prompt to chat.
+5. Ask a question in L1 and open the numbered citations to inspect supporting text. Relevant figures may appear in the answer.
+6. Open **GraphWeaver**, select a source, and generate a mind map. Expand its branches, inspect concept summaries, or send a concept’s prompt to chat.
 
 The notebook library supports search, sorting, creation, and renaming. The workspace title is also editable. Source deletion updates both the notebook metadata and the vector index.
 
-## YouTube authentication
+## YouTube downloader development reference
+
+The repository contains a downloader and transcription implementation for development. The current app exposes file and web-page ingestion routes.
 
 Public videos are attempted without browser cookies. Keep `YT_PLAYER_CLIENT` empty to use yt-dlp defaults. The dependency includes the JavaScript solver through `yt-dlp[default]`, and the runtime defaults to Deno. Set `YT_DENO_PATH` if the executable is not found automatically.
 
@@ -339,12 +308,11 @@ Cookies must be available on the machine running the backend. A locked browser d
 | `DELETE` | `/notebooks/{notebook_id}/sources` | Remove all sources in a notebook |
 | `POST` | `/notebooks/{notebook_id}/summary` | Generate an introductory overview |
 | `POST` | `/notebooks/{notebook_id}/mindmap` | Generate a map from a notebook source using a JSON `document_id` |
-| `POST` | `/ingest/upload` | Upload a file with multipart `file` and `notebook_id` |
-| `POST` | `/ingest/scrape` | Index one page with form `url` and `notebook_id` |
-| `POST` | `/ingest/website` | Crawl and index a site with form `url` and `notebook_id` |
-| `POST` | `/ingest/youtube` | Transcribe and index a video with form `url` and `notebook_id` |
-| `POST` | `/chat/l1` | Return a JSON answer and citations |
-| `POST` | `/chat/l2` | Stream research progress and the final answer as NDJSON |
+| `POST` | `/sources/prepared/upload` | Store a file with multipart `file` and `notebook_id` |
+| `POST` | `/sources/prepared/website` | Fetch and store one page with form `url` and `notebook_id` |
+| `POST` | `/sources/prepared/{source_id}/extract` | Extract and index a prepared source |
+| `GET` | `/sources/prepared/{source_id}/images/{block_id}` | Return the saved figure as PNG |
+| `POST` | `/chat/l1` | Return an answer, citations in `sources`, and an `images` mapping |
 
 Example mind-map request body:
 
@@ -367,7 +335,7 @@ Example L1 request:
 }
 ```
 
-Use `/chat/l2` for L2; the endpoint determines execution mode. Its newline-delimited events include `planning`, `planned`, `answering`, `answered`, `synthesizing`, `done`, and `error`. The `done` event contains `answer` and `sources`. Progress streaming is separate from token streaming: completed model responses are revealed with a frontend animation.
+Figure references use `|image|<source_id>:<block_id>|/image|`. The `images` dictionary maps block IDs to source IDs. The browser uses that mapping to resolve a marker to the PNG endpoint.
 
 
 ## Project layout
@@ -380,7 +348,7 @@ app/
   schemas/             API request and response models
   services/
     ingestion/         Source extractors and indexing
-    rag/               Chunking, embeddings, retrieval, L1/L2, citations
+    rag/               Chunking, embeddings, retrieval, reranking, and citations
     scraper/           HTTP/browser fetching, extraction, crawling
     video/             YouTube audio download and transcription
     graphweaver/       OpenRouter mind-map generation from persisted sources
@@ -400,8 +368,8 @@ start.ps1              Windows development launcher
 Run commands from the repository root. Targeted Python regression checks include:
 
 ```powershell
-uv run python -m unittest tests.test_citations tests.test_l1 tests.test_l2_planner tests.test_l2_citation_start
-uv run python -m unittest tests.test_notebook_routes tests.test_notebook_summary tests.test_summary_generation tests.test_youtube_downloader
+uv run python -m unittest tests.test_citations tests.test_l1
+uv run python -m unittest tests.test_notebook_routes tests.test_notebook_summary tests.test_summary_generation
 uv run python -m unittest tests.test_chunker
 ```
 
@@ -412,13 +380,12 @@ Frontend regression checks use Node.js and its built-in test utilities, with no 
 ```powershell
 node tests/test_notebook_frontend.cjs
 node tests/test_notebook_streaming.cjs
-node tests/test_l2_frontend.cjs
-node tests/test_ingestion_loading.cjs
 ```
 
-GraphWeaver browser checks use Playwright Chromium and fixture API responses, without calling OpenRouter or changing notebook data:
+Browser checks use Playwright Chromium and fixture API responses to verify citation previews, inline figures, and GraphWeaver:
 
 ```powershell
+uv run python -m tests.test_citation_frontend
 uv run python -m tests.test_graphweaver_frontend
 ```
 
@@ -434,11 +401,10 @@ uv run python -m tests.benchmark_retrieval_counts
 
 ## Current limits
 
-- PDF ingestion requires extractable text; scanned or image-only PDFs do not have an OCR fallback.
-- DOCX ingestion currently reads paragraphs, without structured native table extraction. PPTX OCR extracts text without preserving table cells or slide layout.
+- PDF and PPTX figure coverage depends on the items Docling detects and the crops it can produce. Formula blocks are currently skipped during normalization.
+- DOCX and web-page ingestion produce text blocks and do not extract figures.
 - Notebook overviews use only the first 2,000 characters of each source. They are introductory context, not exhaustive summaries.
-- Conversation history and overview caches are not persisted across backend restarts.
-- L1 returns a complete JSON response; L2 streams progress events, not individual generated tokens.
+- Live L1 responses contain the image mapping. Saved conversation context keeps the answer text and omits the mapping.
 - Citation instructions guide model output; they are not an independent factual verification system.
 - GraphWeaver generates a single-source hierarchy. Node summaries do not include individual evidence citations, and sending a prompt to chat uses the existing notebook chat retrieval.
 - GraphWeaver sends the complete extracted source in one OpenRouter request; very large documents must fit the configured model's input limit. Maps are not persisted across page reloads.
@@ -452,11 +418,12 @@ uv run python -m tests.benchmark_retrieval_counts
 | Launcher stops at the Docker check | Start Docker Desktop and wait for `docker info` to succeed. |
 | Retrieval or indexing cannot connect | Check `docker compose ps` and the Weaviate logs; confirm HTTP port 8080 and gRPC port 50051 are available. |
 | Chat or overview generation fails | Check `OPENROUTER_API_KEY`, configured model access, and the backend error output. |
-| GraphWeaver reports no saved extracted content | Upload the file or add the website/video again, then select the new source. Older indexed sources do not have persisted extraction files. |
+| GraphWeaver reports no saved extracted content | Upload the file or add the web page again, then select the new source. |
 | GraphWeaver generation fails | Check `OPENROUTER_API_KEY` and `OPENROUTER_STUDY_MODEL`. For 429, check quota; for 503 or 504, retry later. Restart the backend after configuration changes. |
 | GraphWeaver still shows an older layout | Hard-refresh the frontend with Ctrl + Shift + R, then reopen the map. |
-| PPTX ingestion fails | Check LibreOffice discovery, PaddleOCR dependencies, and CUDA runtime paths; use the Windows launcher. |
-| YouTube processing fails | Check FFmpeg, Deno, Groq transcription access, and any reported authentication/cookie failure. |
+| Native PPTX charts are missing from figure results | Check that LibreOffice is installed and that Docling can locate it. |
+| Upload stays on “Extracting and indexing” | Check the backend logs. That request waits for conversion, OpenRouter figure descriptions, and Weaviate indexing. |
+| Figures have only their original captions or generic labels | Check for OpenRouter 402 warnings and review the account’s available credits and in-flight requests. |
 | Website rendering fallback fails | Install Playwright Chromium and check whether the page can be fetched without authentication. |
 | First ingestion is slow or offline imports fail | Allow the embedding model and tokenizer to download once before using offline mode. |
 | Tables or math appear unformatted | Check that the CDN formatting scripts loaded, then reload the page. |
@@ -465,7 +432,16 @@ The frontend defaults to `http://localhost:8000`. To override it, set `window.HE
 
 ## Roadmap
 
-**V1 — current baseline:** notebook management, source ingestion and extraction persistence, conventional RAG, L1/L2 research, citations, introductory overviews, formatted answers, and GraphWeaver mind maps.
+**V1 — current baseline:** notebook management, document and web-page ingestion, parent–child retrieval, L1 chat with citations and source figures, introductory overviews, GraphWeaver mind maps, and TestWeaver practice.
+
+### Formula book
+
+1. Preserve extracted LaTeX as formula blocks with block IDs, section headings, and available page or slide locations.
+2. Index formulas as intact equations so chat can retrieve them with their surrounding explanation.
+3. Expose a notebook endpoint that reads formula blocks from persisted sources. Show each equation with KaTeX and link it to its source location.
+4. Verify PDF and native PowerPoint equations against the originals, including fractions and multiline equations.
+
+The formula book is planned. It can use the saved blocks directly once normalization preserves them.
 
 ### M2 — planned full-context mode
 
@@ -474,7 +450,7 @@ M2 is a planned alternative to the existing RAG-based chat modes. It will send t
 - Support a small selection of approximately 3–4 sources; the exact maximum remains to be settled. Check the combined token budget against the selected provider's context limit, reserving room for instructions, conversation context, the question, and output. If the sources do not fit, ask the user to select fewer sources or use a RAG mode.
 - Preserve source IDs, titles, and available location metadata, including PDF page mappings, in the supplied text. Prompt the model to cite supporting source locations, and make citations inspectable in the interface. Evaluate citation correctness; model-generated citations are not independently verified by default. Investigate supporting quotations and verification as follow-up improvements.
 - Keep instructions and source text in a stable, consistently ordered prompt prefix, followed by changing conversation context and the question. Use provider-supported prompt/KV caching and a stable OpenRouter session ID to improve reuse. A cache miss or provider switch may require the sources to be processed again; caching is not guaranteed.
-- Record provider, cached-token usage, cost, time to first token, and end-to-end response time. Compare M2 with the existing RAG modes on the same source-grounded questions, measuring answer quality and citation support as well as warm- and cold-cache latency and cost.
+- Record provider, cached-token usage, cost, time to first token, and end-to-end response time. Compare M2 with L1 on the same source-grounded questions, measuring answer quality and citation support as well as warm- and cold-cache latency and cost.
 
 M2 is future work, not a currently implemented feature. Its performance and accuracy relative to RAG remain to be measured.
 
@@ -495,7 +471,7 @@ Evaluate topic and concept coverage, source-link accuracy, retrieval recall, cit
 
 ### Agentic CAG — planned chapter-based approach
 
-Explore an agentic CAG approach alongside M2 and the existing RAG modes. At ingestion, split sources into stable chapters or bounded sections, preserving source IDs, page markers, content versions, and a hierarchical outline. For a question, an agent selects relevant sections and assigns reading tasks; parallel readers return evidence and citations. The agent checks whether the evidence is sufficient, can select additional sections within a bounded expansion round, and synthesizes a cited answer or identifies remaining gaps.
+Explore an agentic CAG approach alongside M2 and L1. At ingestion, split sources into stable chapters or bounded sections, preserving source IDs, page markers, content versions, and a hierarchical outline. For a question, an agent selects relevant sections and assigns reading tasks. Parallel readers return evidence and citations. The agent checks whether the evidence is sufficient, can select additional sections within a bounded expansion round, and synthesizes a cited answer or identifies remaining gaps.
 
 - Send each section as a stable prompt prefix followed by the changing question and reading task. Use section-specific OpenRouter session IDs to encourage sticky routing and provider-supported prefix caching; neither cache hits nor retention are guaranteed.
 - Warm sections on demand initially, and evaluate proactive priming separately. Log the provider, cached-token coverage, cost, and latency for cold and warm requests.
