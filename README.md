@@ -58,17 +58,96 @@ The current app supports L1 chat and single-page scraping. Deep research (L2), s
 - **Source summaries** generates a study guide from the selected source's saved extraction. Choose a source and click **Generate summaries**, then select a section in the tree to read its summary. Each section shows its token range within the source.
 - **Formulae sheet** uses the same saved study guide. It displays the formulas and inequalities identified by the study model, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX. Generating or regenerating from either view updates both.
 - **GraphWeaver** generates an interactive mind map from the selected source. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
-- **TestWeaver** generates multiple-choice or written questions from a selected source. Check your answers to see scores and feedback. Written questions include an expandable expected answer.
+- **TestWeaver** generates multiple-choice practice from a selected source. Check your answers to see scores and explanations. The written-question mode is currently blocked during expected-answer generation.
 
 Source summaries and the formula sheet are saved and reopen after a reload. Mind maps and practice tests are kept in the open page. If an older source has no saved extraction, add it again before generating a study guide or mind map.
 
-## How retrieval works
+## Architecture
 
-Hereshko preserves extracted blocks and their source locations, then groups them into parent passages of about 1,500 tokens. Searchable child passages target 256 tokens and include the source title and available heading path. Tables are indexed as individual children.
+```mermaid
+flowchart TB
+    browser["Notebook workspace"] --> api["FastAPI"]
 
-L1 embeds the question through OpenRouter and runs notebook-scoped hybrid search in Weaviate. It retrieves up to 30 children, keeps up to three per parent for reranking, and loads up to three distinct parent passages for a cited answer that can use recent conversation context. PDF and PowerPoint figure crops are stored locally, and available model-generated descriptions make them searchable.
+    subgraph ingestion["Source ingestion"]
+        prepare["Store upload or fetch web page"] --> extract["Extract and normalize blocks"]
+        extract --> chunk["Build parent and child passages"]
+        chunk --> embed["OpenRouter embeddings"]
+        embed --> index["Index parents and children"]
+    end
+
+    subgraph storage["Local storage"]
+        documents[("Extracted documents and figures")]
+        vectors[("Weaviate passages and vectors")]
+        metadata[("SQLite notebooks and chat context")]
+    end
+
+    subgraph chat["L1 chat"]
+        query["OpenRouter query embedding"] --> search["Notebook-scoped hybrid search"]
+        search --> rerank["Cohere reranking through OpenRouter"]
+        rerank --> parents["Load parent passages"]
+        parents --> answer["OpenRouter cited answer"]
+    end
+
+    api --> prepare
+    api --> query
+    api <--> metadata
+    index --> vectors
+    vectors --> search
+    vectors --> parents
+    index -->|After indexing| documents
+    index -->|Register source| metadata
+    documents --> studio["Studio study tools"]
+    api --> studio
+    studio --> browser
+    answer --> browser
+```
 
 The API, notebook data, and vector index run locally. OpenRouter receives source text for embeddings and study tools, retrieved passages for reranking and answers, and available figure crops for descriptions.
+
+### Source ingestion and L1 retrieval
+
+1. The API prepares the file or web page, then normalizes it into blocks. PDF and PowerPoint blocks retain available headings and page or slide locations. For detected figures, ingestion saves the crop and asks the vision model for a searchable description. The normalized block falls back to a caption or generic label when a description is unavailable.
+2. The chunker groups whole blocks into parent passages targeting 1,500 tokens. It splits text into 256-token child passages with zero overlap and adds the source title and available heading path. Tables become individual children. The indexer embeds the children in batches and stores them with their parent passages in Weaviate. The API saves the normalized document and registers the notebook source after indexing succeeds.
+3. L1 embeds the question, then combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and loads up to three distinct parents in reranked order.
+4. The chat model uses the parent passages and available conversation context to generate an answer. Citations point to supporting passages with available source locations. When the answer includes an inline figure, the browser uses the response's image mapping to load the original crop.
+
+### Source summaries and formulae
+
+```mermaid
+flowchart LR
+    source["Saved document"] --> sections["Split into sections"]
+    sections --> study["OpenRouter study model"]
+    study --> guide[("Saved sections and formulae")]
+    guide --> tree["Source summaries tree"]
+    guide --> sheet["Formulae sheet"]
+    source --> map["GraphWeaver mind map"]
+```
+
+The study guide runs on demand. PDF and PowerPoint sections are built from whole extracted blocks, while Word, text, and web sources use a recursive text splitter. Sections target roughly 25,000 tokens. The study model returns a structured summary and any formulas it identifies for each section. Successful sections are saved together for both views. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
+
+### TestWeaver generation and grading
+
+```mermaid
+flowchart TD
+    source["Saved source"] --> cache{"Topics cached for source and model?"}
+    cache -->|Yes| topics["Ordered topics"]
+    cache -->|No| extract["Extract topics through OpenRouter"]
+    extract --> topics
+    topics --> choose{"Select topics for each question"}
+    choose -->|70%| single["One random topic"]
+    choose -->|30%| multiple["Starting topic and nearby topics"]
+    single --> prompt["Question prompt"]
+    multiple --> prompt
+    recent["Last 10 generated questions"] --> prompt
+    prompt --> mcq["Multiple choice with answer and explanation"]
+    prompt --> written["Written question"]
+    mcq --> check["Compare submitted option with saved answer"]
+    check --> feedback["Score and explanation"]
+    written -.-> expected["Expected answer from L1"]
+    expected -.-> grade["Model compares learner and expected answers"]
+```
+
+For multi-topic questions, TestWeaver chooses two topics 60% of the time and three 40% of the time, capped by the available topics. Questions combining topics are marked hard. The shared recent-question list helps reduce repetition. The dotted path shows how written grading is designed to work. In the current code, the expected-answer step passes outdated arguments to the L1 answer function, which prevents written tests from being generated.
 
 ### Model settings
 
