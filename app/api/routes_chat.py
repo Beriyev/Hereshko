@@ -8,11 +8,26 @@ from app.core.exceptions import RetrievalError
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.rag.l1 import l1
 from app.services.rag.weaviate_service import WeaviateService
+from app.storage.persistence import document_directory
 
+from uuid import UUID
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+@router.get("/chat/images/{document_id}/{block_id}")
+def image_description(document_id: UUID, block_id: UUID) -> dict:
+    description_path = document_directory(document_id=document_id.hex) / "images" / f"{block_id}_description.txt"
+
+    try:
+        description = description_path.read_text(encoding="utf-8")
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Description not found.") from error
+    
+    return {
+        "description" : description,
+        "image" : f"/sources/prepared/{document_id}/images/{block_id}"
+    }
 
 @router.post("/chat/l1", response_model=ChatResponse)
 async def chat_l1(
@@ -35,3 +50,5 @@ async def chat_l1(
     except Exception as error:
         logger.exception("L1 request failed")
         raise HTTPException(status_code=500, detail="The question could not be answered.") from error
+
+

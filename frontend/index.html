@@ -8,8 +8,8 @@
       content="Hereshko — a local-first study and research workspace."
     />
     <title>Hereshko — Study & Research</title>
-    <link rel="stylesheet" href="styles.css?v=25" />
-    <link rel="stylesheet" href="testweaver.css?v=5" />
+    <link rel="stylesheet" href="styles.css?v=34" />
+    <link rel="stylesheet" href="testweaver.css?v=7" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />
   </head>
   <body>
@@ -56,6 +56,7 @@
             <small>PDF, DOCX, TXT or PPTX</small>
             <span class="browse-label">Browse files</span>
           </label>
+          <label class="ocr-setting"><input type="checkbox" id="pdfOcrEnabled"> <span>OCR for PDFs</span></label>
 
           <div class="youtube-box" id="youtubeBox">
             <div class="youtube-label">
@@ -91,6 +92,7 @@
               <span>Scrape site</span>
               <span class="loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             </button>
+            <small id="websiteExtractionStatus" class="ingestion-stage" role="status" hidden></small>
           </div>
 
           <div class="source-list-heading">
@@ -195,6 +197,18 @@
               <span><strong>Graphweaver</strong><small>Explore your sources</small></span>
               <em>map</em>
             </button>
+            <button class="tool-card" id="chapterSummariesButton" type="button" aria-haspopup="dialog">
+              <span class="tool-icon blue">
+                <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>
+              </span>
+              <span><strong>Source summaries</strong><small>Browse summaries by section</small></span>
+            </button>
+            <button class="tool-card" id="formulaeSheetButton" type="button" aria-haspopup="dialog">
+              <span class="tool-icon blue">
+                <svg viewBox="0 0 24 24"><path d="M18 5H6l7 7-7 7h12" /></svg>
+              </span>
+              <span><strong>Formulae sheet</strong><small>Find formulas and when to use them</small></span>
+            </button>
             <button class="tool-card upcoming-tool" data-toast="Deep research is upcoming">
               <span class="tool-icon blue">
                 <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M10.5 7.5v6M7.5 10.5h6" /></svg>
@@ -297,6 +311,31 @@
       </section>
     </div>
 
+    <dialog class="mindmap-modal chapter-dialog" id="chapterSummariesModal" aria-labelledby="chapterSummariesTitle">
+      <header class="modal-header">
+        <h2 id="chapterSummariesTitle">Source summaries</h2>
+        <form method="dialog">
+          <button class="icon-button" aria-label="Close source guide">
+            <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </form>
+      </header>
+      <div class="chapter-workspace">
+        <aside class="chapter-sidebar">
+          <label for="chapterSummarySource">Source</label>
+          <select id="chapterSummarySource"></select>
+          <button id="generateChapterSummaries" class="ghost-button" type="button">Generate summaries</button>
+          <p id="chapterSummaryStatus" role="status"></p>
+          <div id="chapterSummaryTree"></div>
+        </aside>
+        <section class="chapter-reader" aria-labelledby="chapterSummaryHeading">
+          <h3 id="chapterSummaryHeading">Select a section</h3>
+          <p id="chapterSummaryLocations" class="chapter-locations" hidden></p>
+          <div id="chapterSummaryText"></div>
+        </section>
+      </div>
+    </dialog>
+
     <dialog class="testweaver-dialog" id="testweaverModal" aria-labelledby="testweaverTitle">
       <header class="modal-header">
         <h2 id="testweaverTitle">Testweaver</h2>
@@ -359,13 +398,26 @@
       </div>
     </dialog>
 
+    <dialog class="figure-dialog" id="figureDialog" aria-labelledby="figureDialogTitle">
+      <header class="figure-dialog-toolbar">
+        <h2 id="figureDialogTitle">Source figure</h2>
+        <label for="figureZoom">Zoom <output id="figureZoomValue" for="figureZoom">100%</output></label>
+        <input id="figureZoom" type="range" min="100" max="400" step="25" value="100" aria-valuetext="100% of fit">
+        <form method="dialog"><button type="submit" autofocus>Close</button></form>
+      </header>
+      <div class="figure-dialog-viewport" id="figureViewport" tabindex="0" role="region" aria-label="Zoomed source figure">
+        <img id="figureDialogImage" alt="Figure from the source document">
+      </div>
+      <p class="figure-dialog-description" id="figureDescription" role="status"></p>
+    </dialog>
+
     <div class="toast" id="toast" role="status"><span></span><p></p></div>
 
     <script defer src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/contrib/auto-render.min.js"></script>
-    <script defer src="app.js?v=22"></script>
+    <script defer src="app.js?v=32"></script>
     <script defer src="testweaver.js?v=2"></script>
   </body>
 </html>

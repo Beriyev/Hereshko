@@ -22,7 +22,7 @@
   overflow: hidden;
 }
 .testweaver-dialog[open] { display: flex; flex-direction: column; animation: tw-open .32s cubic-bezier(.2,.8,.2,1) both; }
-.testweaver-dialog::backdrop { background: rgba(2,3,4,.78); backdrop-filter: blur(14px); animation: tw-fade .25s ease both; }
+.testweaver-dialog::backdrop { background: var(--modal-scrim); backdrop-filter: var(--modal-blur); animation: tw-fade .25s ease both; }
 .testweaver-dialog.tw-closing { animation: tw-close .18s ease both; }
 .testweaver-dialog.tw-closing::backdrop { animation: tw-fade .18s ease reverse both; }
 .testweaver-dialog [hidden] { display: none !important; }
@@ -60,16 +60,16 @@
 .tw-difficulty-key { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line); }
 .tw-difficulty { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; font-size: 10px; font-weight: 500; }
 .tw-difficulty::before { content: ""; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
-.tw-difficulty.easy { color: #82d7a6; background: #82d7a60e; }
-.tw-difficulty.medium { color: #ebcf76; background: #ebcf7610; }
-.tw-difficulty.hard { color: #ee9292; background: #ee92920e; }
+.tw-difficulty.easy { color: #c1c1c1; background: #c1c1c10e; }
+.tw-difficulty.medium { color: #cfcfcf; background: #cfcfcf10; }
+.tw-difficulty.hard { color: #a6a6a6; background: #a6a6a60e; }
 .tw-settings .tw-session-note { color: var(--muted-2); font-size: 10px; margin-top: 16px; }
 .tw-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .tw-main-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 22px 26px 6px; font-size: 11px; color: #c7c7c7; line-height: 1.7; }
 .tw-main-heading > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .tw-session-tag { color: var(--muted-2); font-size: 10px; white-space: nowrap; }
 .tw-status { margin: 0; padding: 5px 26px 15px; color: var(--muted); font-size: 11px; line-height: 1.6; min-height: 37px; }
-.tw-status.tw-error { color: #ee9292; }
+.tw-status.tw-error { color: #a6a6a6; }
 .tw-status:empty { display: none; }
 .tw-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.18) transparent; padding: 4px 26px 26px; }
 .tw-empty { min-height: 435px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 15px 112px; }

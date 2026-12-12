@@ -24,6 +24,7 @@ router = APIRouter(prefix="/sources/prepared", tags=["source extraction"])
 async def extract_source(
     source_id: UUID,
     weaviate_service: WeaviateService = Depends(get_weaviate_service),
+    ocr_enabled: bool = False,
 ) -> Document:
     directory = PREPARED_SOURCES_DIR / source_id.hex
     metadata_path = directory / "source.json"
@@ -38,7 +39,7 @@ async def extract_source(
     if source_type == "pdf":
         extractor = mode_a.ingest_pdf
         try:
-            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename)
+            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename, ocr_enabled=ocr_enabled)
         except IngestionError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
     elif source_type == "pptx":
@@ -56,7 +57,7 @@ async def extract_source(
     else:
         raise HTTPException(status_code=400, detail="Unsupported source type.")
     try:
-        await asyncio.to_thread(index_document, document, weaviate_service)
+        await index_document(document, weaviate_service)
         await asyncio.to_thread(persist_document, document)
         await asyncio.to_thread(save_source, document)
         return document

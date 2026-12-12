@@ -9,7 +9,7 @@ from threading import Lock
 from uuid import uuid4
 
 import torch
-from openai import APIStatusError, AsyncOpenAI
+from openai import APIError, APIStatusError, AsyncOpenAI
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import HeadingHierarchyOptions, PdfPipelineOptions
@@ -42,7 +42,7 @@ pdf_pipeline_options = PdfPipelineOptions(
     ),
     do_formula_enrichment=True,
     generate_picture_images=True,
-    images_scale=2
+    images_scale=1.0
 )
 
 ppt_pipeline_options = PowerpointFormatOption(
@@ -61,12 +61,8 @@ ppt_pipeline_options = PowerpointFormatOption(
     )
 )
 
-pdf_converter = DocumentConverter(
-    format_options={
-        InputFormat.PDF: PdfFormatOption(pipeline_options=pdf_pipeline_options)
-    }
-)
 pdf_converter_lock = Lock()
+pdf_converters: dict[bool, DocumentConverter] = {}
 
 ppt_converter = DocumentConverter(
     format_options={
@@ -75,9 +71,15 @@ ppt_converter = DocumentConverter(
 )
 ppt_converter_lock = Lock()
 
-def _sync_convert_pdf(path: Path):
+def _sync_convert_pdf(path: Path, ocr_enabled: bool = False):
     with pdf_converter_lock:
-        return pdf_converter.convert(path).document
+        if ocr_enabled not in pdf_converters:
+            options = pdf_pipeline_options.model_copy(deep=True)
+            options.do_ocr = ocr_enabled
+            pdf_converters[ocr_enabled] = DocumentConverter(
+                format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+            )
+        return pdf_converters[ocr_enabled].convert(path).document
 
 def _sync_convert_pptx(path: Path):
     with ppt_converter_lock:
@@ -96,7 +98,8 @@ async def _describe_images(image: Image, heading_path: str, caption: str) -> str
     resized_image.save(buffer,format="PNG")
     encoded_image = b64encode(buffer.getvalue()).decode("ascii")
     response = await picture_client.chat.completions.create(
-        model="minimax/minimax-m3.1-flash",
+        model=settings.openrouter_vlm_model,
+        max_tokens=600,
         messages=[
             {
                 "role": "user",
@@ -104,7 +107,7 @@ async def _describe_images(image: Image, heading_path: str, caption: str) -> str
                     {
                         "type": "text",
                         "text": (
-                            "Describe this figure for document retrieval. "
+                            "Describe this figure concisely for document retrieval. "
                             "Include visible labels, arrows, and relationships. "
                             "Distinguish visible details from inferences, and "
                             "say when a detail is unclear.\n\n"
@@ -127,7 +130,7 @@ async def _describe_images(image: Image, heading_path: str, caption: str) -> str
     desciption=response.choices[0].message.content
     return desciption.strip() if desciption and desciption.strip() else None
 
-async def ingest_pdf(path: Path, source_id: str, notebook_id: str, filename: str) -> Document:
+async def ingest_pdf(path: Path, source_id: str, notebook_id: str, filename: str, ocr_enabled: bool = False) -> Document:
     suff = path.suffix.lower()
     metadata_path = path.parent/"source.json"
 
@@ -136,7 +139,7 @@ async def ingest_pdf(path: Path, source_id: str, notebook_id: str, filename: str
     if suff != ".pdf":
         raise IngestionError("The uploaded file is not a PDF.")
 
-    document = await asyncio.to_thread(_sync_convert_pdf,path=path)
+    document = await asyncio.to_thread(_sync_convert_pdf, path=path, ocr_enabled=ocr_enabled)
     return await _build_document(document, source_id, notebook_id, filename, metadata, SourceType.PDF)
 
 
@@ -194,7 +197,7 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
                 block_type = "table"
             elif label == "picture":
                 block_type = "image"
-            elif label in ("text", "paragraph", "title", "caption"):
+            elif label in ("text", "paragraph", "title", "caption", "formula"):
                 block_type = "text"
             else:
                 continue
@@ -249,10 +252,16 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
     for (block,_),description in zip(job_list,descriptions):
         if isinstance(description, APIStatusError) and description.status_code == 402:
             skipped_descriptions += 1
+        elif isinstance(description, APIError):
+            logger.warning("Could not describe figure %s in source %s: %s", block.block_id, source_id, description)
         elif isinstance(description, BaseException):
             raise description
         elif description:
             block.text = f"|image|{source_id}:{block.block_id}|/image|\n{description}"
+            description_path = (
+                document_directory(source_id) / "images" / f"{block.block_id}_description.txt"
+            )
+            description_path.write_text(description,encoding="utf-8")
     if skipped_descriptions:
         logger.warning("OpenRouter returned 402 for %d figure descriptions in source %s", skipped_descriptions, source_id)
 

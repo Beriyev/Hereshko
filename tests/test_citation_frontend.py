@@ -11,6 +11,7 @@ FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 SOURCE_ID = "a" * 32
 BLOCK_ID = "550e8400-e29b-41d4-a716-446655440000"
 IMAGE_PATH = f"/sources/prepared/{SOURCE_ID}/images/{BLOCK_ID}"
+DESCRIPTION_PATH = f"/chat/images/{SOURCE_ID}/{BLOCK_ID}"
 PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
 
 
@@ -21,9 +22,13 @@ async def main():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         requested_images = set()
+        requested_placeholders = []
+        description_available = True
 
         async def respond(route):
             url = urlparse(route.request.url)
+            if "HERESHKOIMAGE" in url.path:
+                requested_placeholders.append(url.path)
             if url.hostname == "citations.test":
                 path = FRONTEND / url.path.lstrip("/")
                 await route.fulfill(path=str(path)) if path.is_file() else await route.fulfill(status=404)
@@ -38,6 +43,11 @@ async def main():
                         {"marker": 1, "source_name": "Paper", "source_type": "pdf", "locations": [{"page_number": 3}, {"page_number": 4}], "content": "Paper excerpt"},
                         {"marker": 2, "source_name": "Video", "source_type": "youtube", "timestamp_seconds": 0, "source_url": "https://example.com/watch", "content": "Video excerpt"},
                     ]})
+                elif url.path == DESCRIPTION_PATH:
+                    if description_available:
+                        await route.fulfill(json={"description": "A diagram with two labeled branches.", "image": IMAGE_PATH})
+                    else:
+                        await route.fulfill(status=404, json={"detail": "Description not found."})
                 elif "/images/" in url.path:
                     requested_images.add(url.path)
                     await route.fulfill(status=200, content_type="image/png", body=PNG)
@@ -58,8 +68,40 @@ async def main():
         await expect(images).to_have_count(1)
         await expect(images).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")
         await page.wait_for_function("document.querySelector('.chat-source-image')?.naturalWidth === 1")
+        assert await images.evaluate("""image => {
+            for (let element = image; element; element = element.parentElement) {
+                if (getComputedStyle(element).filter.includes('grayscale(')) return false;
+            }
+            return true;
+        }""")
+        assert await images.evaluate("""image => {
+            const figure = image.getBoundingClientRect();
+            const message = image.closest(".message-bubble").getBoundingClientRect();
+            return Math.abs(figure.left + figure.width / 2 - message.left - message.width / 2) < 2;
+        }"""), "Figures should be centered in the message"
         assert requested_images == {IMAGE_PATH}, requested_images
         await expect(page.locator(".chat-row.assistant .message-bubble")).not_to_contain_text("|image|")
+        figure = page.get_by_role("button", name="Open source figure")
+        await figure.press("Enter")
+        dialog = page.get_by_role("dialog", name="Source figure")
+        await expect(dialog).to_be_visible()
+        await expect(dialog.locator("img")).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")
+        await page.wait_for_function("document.getElementById('figureDialogImage').naturalWidth === 1")
+        await expect(dialog.locator("#figureDescription")).to_have_text("A diagram with two labeled branches.")
+        zoom = dialog.get_by_role("slider", name="Zoom", exact=False)
+        await zoom.press("End")
+        await expect(zoom).to_have_attribute("aria-valuetext", "400% of fit")
+        await page.wait_for_function("""() => {
+            const viewport = document.getElementById('figureViewport');
+            return viewport.scrollWidth > viewport.clientWidth;
+        }""", timeout=5000)
+        await page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        description_available = False
+        await figure.click()
+        await expect(dialog.locator("#figureDescription")).to_have_text("Description unavailable.")
+        await dialog.get_by_role("button", name="Close").click()
+        await expect(dialog).to_be_hidden()
         buttons = page.locator(".chat-row.assistant .citation-marker")
         await expect(buttons).to_have_count(2)
         await buttons.first.click()
@@ -91,6 +133,21 @@ async def main():
         await expect(page.locator("#sourcePreviewMetadata")).to_have_text("PPTX · Slide 4")
         await page.evaluate("""() => showBottomPanel('Text', 'Plain excerpt')""")
         await expect(page.locator("#sourcePreviewMetadata")).to_be_hidden()
+        await page.evaluate(r"""([sourceId, blockId]) => {
+          window.marked.parse = markdown => {
+            const placeholder = markdown.match(/HERESHKOIMAGE\d+TOKEN/)[0];
+            return '<img src="' + placeholder + '" alt="Figure">';
+          };
+          const target = document.createElement('div');
+          target.id = 'markdown-image-test';
+          document.body.appendChild(target);
+          renderFormattedText(target, '![Figure](|image|' + sourceId + ':' + blockId + '|/image|)', [], {[blockId]: sourceId});
+        }""", [SOURCE_ID, BLOCK_ID])
+        markdown_image = page.locator("#markdown-image-test .chat-source-image")
+        await expect(markdown_image).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")
+        await markdown_image.scroll_into_view_if_needed()
+        await page.wait_for_function("document.querySelector('#markdown-image-test img')?.naturalWidth === 1")
+        assert not requested_placeholders, requested_placeholders
         assert not errors, errors
         await browser.close()
 

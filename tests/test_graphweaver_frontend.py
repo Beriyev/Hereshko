@@ -38,11 +38,20 @@ NODES = [
 
 async def main():
     requests = []
+    finish_extraction = asyncio.Event()
     state = {"fail": False, "empty": False}
+    generated_guides = []
     screenshots = Path(tempfile.mkdtemp(prefix="graphweaver-preview-"))
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
         page = await browser.new_page(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
+        await page.add_init_script("""window.katex = { render(latex, element, options) {
+            if (!options.displayMode) throw new Error("Expected display math");
+            const math = document.createElement("span");
+            math.className = "katex";
+            math.textContent = latex;
+            element.replaceChildren(math);
+        } };""")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -68,6 +77,27 @@ async def main():
                 payload = {"nodes": NODES}
             elif url.path.endswith("/sources"):
                 payload = {"sources": sources}
+            elif url.path.endswith("/summaries"):
+                source_id = url.path.split("/")[-2]
+                if route.request.method == "POST":
+                    assert not route.request.post_data
+                    generated_guides.append(source_id)
+                payload = [
+                    {"section_name": "Evaporation", "description": "Water turns into vapor.",
+                     "token_range": [0, 20], "type": "mode_a", "formulas": [
+                         {"formula_name": "Water balance", "chapter_name": "Hydrology",
+                          "expression": r"\[P _ { _ { T } } = & E + R\]", "description": "Use when storage is unchanged."},
+                         {"formula_name": "HWR PIV", "chapter_name": "Rectifiers",
+                          "expression": "PIV of the diode should be greater than Vm", "description": "Reverse bias."},
+                     ]},
+                    {"section_name": "Precipitation", "description": "Water returns to Earth.",
+                     "token_range": [20, 40], "type": "mode_a", "formulas": []},
+                ] if source_id == "doc-1" or source_id in generated_guides else []
+            elif url.path.endswith("/upload"):
+                payload = {"source_id": "test-upload"}
+            elif url.path.endswith("/extract"):
+                await finish_extraction.wait()
+                payload = {}
             elif url.path.endswith("/summary"):
                 payload = {"title": "The water cycle", "summary": "A notebook about water.", "source_count": len(sources), "updated_at": "2026-10-12T00:00:00Z"}
             else:
@@ -77,6 +107,37 @@ async def main():
         await page.route("**/*", respond)
         await page.goto("http://graphweaver.test/index.html?notebook_id=nb-test")
         await expect(page.locator("#mindMapSource option")).to_have_count(2)
+        await page.locator("#fileInput").set_input_files({
+            "name": "chapters.txt", "mimeType": "text/plain", "buffer": b"Sample chapter",
+        })
+        await expect(page.get_by_text("Extracting and indexing", exact=True)).to_be_visible()
+        finish_extraction.set()
+        await expect(page.get_by_text("1 of 1 sources indexed")).to_be_visible()
+        await page.locator("#chapterSummariesButton").click()
+        await expect(page.locator("#chapterSummaryHeading")).to_have_text("Evaporation")
+        await expect(page.locator("#chapterSummaryLocations")).to_have_text("Tokens 0–20")
+        await page.locator("#chapterSummaryTree").get_by_role("button", name="Precipitation").click()
+        await expect(page.locator("#chapterSummaryText")).to_have_text("Water returns to Earth.")
+        await page.locator("#chapterSummarySource").select_option("doc-2")
+        await expect(page.locator("#chapterSummaryStatus")).to_contain_text("Generate summaries")
+        await page.locator("#generateChapterSummaries").click()
+        await expect(page.locator("#chapterSummaryHeading")).to_have_text("Evaporation")
+        assert generated_guides == ["doc-2"]
+        await page.keyboard.press("Escape")
+        await expect(page.locator("#chapterSummariesModal")).to_be_hidden()
+        await page.locator("#formulaeSheetButton").click()
+        balance = page.locator(".formula-sheet-entry").filter(has_text="Water balance")
+        await expect(balance.locator(".formula-sheet-expression .katex")).to_have_text(
+            r"\begin{aligned}P _{ T } = & E + R\end{aligned}"
+        )
+        await expect(balance).to_contain_text("Hydrology")
+        await expect(balance).to_contain_text("Use when storage is unchanged.")
+        piv = page.locator(".formula-sheet-entry").filter(has_text="HWR PIV")
+        await expect(piv.locator(".formula-sheet-expression")).to_have_text("PIV of the diode should be greater than Vm")
+        await expect(piv.locator(".katex")).to_have_count(0)
+        await page.screenshot(path=str(screenshots / "formulae.png"))
+        await page.keyboard.press("Escape")
+        await expect(page.locator("#chapterSummariesModal")).to_be_hidden()
         await page.locator("#graphweaverButton").click()
         await expect(page.locator(".map-empty-state strong")).to_have_text("Break your sources down.")
         await expect(page.locator(".map-state-icon")).to_have_count(0)

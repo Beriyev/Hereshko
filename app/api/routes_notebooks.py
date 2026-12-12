@@ -1,4 +1,6 @@
 import asyncio
+import re
+from ast import literal_eval
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -13,7 +15,7 @@ from app.core.notebook import (
 )
 from app.services.rag.llm import generate_preview_summary
 from app.storage.database import delete_all_sources, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
-from app.storage.persistence import load_document
+from app.storage.persistence import load_chapter_summaries, load_document
 from app.clients.weaviate_client import get_weaviate_service
 from app.services.rag.weaviate_service import WeaviateService
 from app.core.notebook import SourceResponse
@@ -100,6 +102,35 @@ def get_notebook_sources(notebook_id: str) -> SourceListResponse:
     return SourceListResponse(
         sources=sources_list
     )
+
+
+@router.get("/{notebook_id}/sources/{document_id}/chapter-summaries")
+def get_source_chapter_summaries(notebook_id: str, document_id: str) -> dict:
+    if not any(source["document_id"] == document_id for source in list_sources(notebook_id)):
+        raise HTTPException(status_code=404, detail="Source not found.")
+
+    try:
+        text = load_chapter_summaries(document_id)
+    except FileNotFoundError:
+        return {"sections": []}
+
+    headers = list(re.finditer(
+        r"^Headings: (\[.*\])\nBlock IDs: \[.*\]\nLocations: (\[.*\])\nSummary: ",
+        text, re.MULTILINE,
+    ))
+    sections = []
+    for index, header in enumerate(headers):
+        end = headers[index+1].start() if index+1 < len(headers) else len(text)
+        headings = literal_eval(header[1])
+        locations = literal_eval(header[2])
+        sections.append({
+            "title": headings[0] if headings else f"Section {index+1}",
+            "pages": sorted({location["page_number"] for location in locations if "page_number" in location}),
+            "slides": sorted({location["slide_number"] for location in locations if "slide_number" in location}),
+            "summary": text[header.end():end].strip(),
+        })
+
+    return {"sections": sections}
 
 
 @router.delete("/{notebook_id}/sources/{document_id}")

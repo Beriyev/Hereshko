@@ -5,16 +5,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_name: str = "Hereshko"
-    debug: bool = False
-    env: str = "development"
-
     groq_api_key: str = ""
     groq_whisper_model: str = "whisper-large-v3-turbo"
     openrouter_api_key: SecretStr = SecretStr("")
-    openrouter_chat_model: str = "deepseek/deepseek-v4.1-flash-1017"
-    openrouter_study_model: str = "google/gemini-3.5-flash-lite"
-    openrouter_summarizer_model: str = "deepseek/deepseek-v4.1-flash-1017:nitro"
+    openrouter_chat_model: str = "deepseek/deepseek-v4.1-flash-1017:nitro"
+    openrouter_study_model: str = "deepseek/deepseek-v4.1-flash-1017"
+    openrouter_summarizer_model: str = "deepseek/deepseek-v4.1-flash-1017"
+    openrouter_vlm_model: str = "minimax/minimax-m3.1-flash"
     openrouter_summarizer_thinking: bool = False
 
     yt_player_client: str = ""
@@ -27,11 +24,13 @@ class Settings(BaseSettings):
     yt_cookies_container: str = ""
 
     embedding_model: str = "BAAI/bge-large-en-v1.5"
-    embedding_device: str = "cuda"
-    embedding_batch_size: int = 8
-
-    tavily_api_key: str = ""
-    weaviate_url: str = "http://localhost:8080"
-
+    embed_model: str = "qwen/qwen3-embedding-8b"
+    embed_dimensions: int = 1024
+    embed_batch_size: int = 32
+    embed_max_concurrency: int = 8
+    query_instruction: str = (
+        "Instruct: Retrieve passages from the uploaded study materials that answer "
+        "the user's question or provide evidence needed to answer it.\nQuery: "
+    )
 
 settings = Settings()

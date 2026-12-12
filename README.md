@@ -215,7 +215,7 @@ OPENROUTER_CHAT_MODEL=deepseek/deepseek-v4.1-flash-1017
 OPENROUTER_STUDY_MODEL=google/gemini-3.5-flash-lite
 ```
 
-Restart the backend after changing settings. The current Weaviate client uses `connect_to_local()`; changing `WEAVIATE_URL` alone does not redirect that connection.
+Restart the backend after changing settings. The current Weaviate client uses `connect_to_local()`.
 
 ### Install dependencies
 

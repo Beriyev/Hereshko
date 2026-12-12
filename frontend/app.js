@@ -215,9 +215,18 @@ function renderFormattedText(target, text, citations = [], images = {}) {
     // Hereshko supports bold with **double asterisks** only. Remove stray
     // single markers before Markdown parsing so they cannot leak into output.
     const normalizedMarkdown = renderText.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
-    target.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
+    const template = document.createElement("template");
+    template.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
       USE_PROFILES: { html: true },
     });
+    for (const element of template.content.querySelectorAll("img[src], a[href]")) {
+      const value = element.getAttribute(element.tagName === "IMG" ? "src" : "href");
+      const match = /^HERESHKOIMAGE(\d+)TOKEN$/.exec(value);
+      if (match && imageMarkers[Number(match[1])]) {
+        element.replaceWith(document.createTextNode(value));
+      }
+    }
+    target.appendChild(template.content);
   } else {
     renderBasicFormatting(target, renderText);
   }
@@ -264,10 +273,58 @@ function decorateImageMarkers(root, markers, images) {
         image.alt = "Figure from the source document";
         image.loading = "lazy";
         image.src = `${apiBaseUrl}/sources/prepared/${reference.sourceId}/images/${reference.blockId}`;
-        fragment.appendChild(image);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "chat-source-image-button";
+        button.setAttribute("aria-label", "Open source figure");
+        button.setAttribute("aria-haspopup", "dialog");
+        button.appendChild(image);
+        button.addEventListener("click", () => openFigureDialog(reference, image.src));
+        fragment.appendChild(button);
       }
     });
     node.replaceWith(fragment);
+  }
+}
+
+const figureDialog = document.getElementById("figureDialog");
+const figureImage = document.getElementById("figureDialogImage");
+const figureViewport = document.getElementById("figureViewport");
+const figureDescription = document.getElementById("figureDescription");
+const figureZoom = document.getElementById("figureZoom");
+const figureZoomValue = document.getElementById("figureZoomValue");
+
+function updateFigureZoom() {
+  const zoom = `${figureZoom.value}%`;
+  figureImage.style.width = zoom;
+  figureZoomValue.textContent = zoom;
+  figureZoom.setAttribute("aria-valuetext", `${zoom} of fit`);
+}
+
+figureZoom.addEventListener("input", updateFigureZoom);
+
+async function openFigureDialog(reference, imageUrl) {
+  const controller = new AbortController();
+  figureDialog.addEventListener("close", () => controller.abort(), { once: true });
+  figureImage.src = imageUrl;
+  figureZoom.value = "100";
+  updateFigureZoom();
+  figureDescription.textContent = "Loading description…";
+  figureDialog.showModal();
+  figureViewport.scrollTop = 0;
+  figureViewport.scrollLeft = 0;
+
+  try {
+    const details = await apiRequest(`/chat/images/${reference.sourceId}/${reference.blockId}`, {
+      signal: controller.signal,
+    });
+    if (!controller.signal.aborted && figureDialog.open) {
+      figureDescription.textContent = details.description || "Description unavailable.";
+    }
+  } catch {
+    if (!controller.signal.aborted && figureDialog.open) {
+      figureDescription.textContent = "Description unavailable.";
+    }
   }
 }
 
@@ -379,11 +436,12 @@ function sourceMeta(source) {
 function renderSources(sources) {
   updateMindMapSources(sources);
   document.dispatchEvent(new CustomEvent("notebook-sources-updated", { detail: sources }));
-  elements.sourceList.innerHTML = "";
+  const pendingCards = [...elements.sourceList.querySelectorAll(".source-card.is-ingesting")];
+  elements.sourceList.replaceChildren(...pendingCards);
 
   if (!sources.length) {
-    elements.sourceList.appendChild(elements.sourceEmpty);
-    elements.sourceCount.textContent = "0";
+    if (!pendingCards.length) elements.sourceList.appendChild(elements.sourceEmpty);
+    elements.sourceCount.textContent = pendingCards.length;
     return;
   }
 
@@ -435,7 +493,7 @@ function renderSources(sources) {
     elements.sourceList.appendChild(card);
   });
 
-  elements.sourceCount.textContent = sources.length;
+  elements.sourceCount.textContent = sources.length + pendingCards.length;
   elements.indexHealth.textContent = "Ready";
   elements.indexHealthBar.style.width = "100%";
 }
@@ -484,22 +542,26 @@ async function loadNotebook() {
   renderSources(sourcePayload.sources || []);
 
   if (notebook.source_count > 0) {
-    refreshNotebookOverview(false).catch((error) => {
-      console.warn(`Could not generate notebook overview: ${error.message}`);
+    refreshNotebookOverview({ force: false }).catch((error) => {
+      console.warn(`Could not load notebook overview: ${error.message}`);
     });
   }
 }
 
-async function refreshNotebookOverview(showSuccess = true) {
+async function refreshNotebookOverview({ force = true } = {}) {
   elements.summaryText.classList.add("refreshing");
 
   try {
     const summaryUrl = `/notebooks/${notebookId}/summary?session_id=${encodeURIComponent(sessionId)}`;
-    const saved = await apiRequest(summaryUrl);
-    if (saved) {
-      elements.generatedTitle.textContent = saved.title;
-      renderFormattedText(elements.summaryText, saved.summary);
-      elements.summarySourceCount.textContent = saved.source_count;
+    if (!force) {
+      const saved = await apiRequest(summaryUrl);
+      if (saved) {
+        elements.generatedTitle.textContent = saved.title;
+        renderFormattedText(elements.summaryText, saved.summary);
+        elements.summarySourceCount.textContent = saved.source_count;
+        elements.summaryUpdated.textContent = `Updated ${new Date(saved.updated_at).toLocaleString()}`;
+        return;
+      }
     }
     const payload = await apiRequest(summaryUrl, {
       method: "POST",
@@ -513,7 +575,7 @@ async function refreshNotebookOverview(showSuccess = true) {
     ]);
     renderFormattedText(elements.summaryText, payload.summary);
     elements.summarySourceCount.textContent = payload.source_count;
-    if (showSuccess) showToast("Notebook summary refreshed");
+    if (force) showToast("Notebook summary refreshed");
   } finally {
     elements.summaryText.classList.remove("refreshing");
   }
@@ -704,15 +766,24 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
 const fileInput = document.getElementById("fileInput");
 const uploadZone = document.getElementById("uploadZone");
 
+async function extractWithProgress(sourceId, status, ocrEnabled = false) {
+  if (status) {
+    status.hidden = false;
+    status.textContent = "Extracting and indexing";
+  }
+  return apiRequest(`/sources/prepared/${sourceId}/extract?ocr_enabled=${ocrEnabled}`, { method: "POST" });
+}
+
 async function uploadFiles(files) {
+  const ocrEnabled = document.getElementById("pdfOcrEnabled").checked;
   const pending = [];
   [...files].forEach((file) => {
     const card = document.createElement("article");
-    card.className = "source-card";
+    card.className = "source-card is-ingesting";
     const extension = file.name.split(".").pop()?.toUpperCase() || "FILE";
     card.innerHTML = `
       <span class="file-icon note">${extension.slice(0, 3)}</span>
-      <div><strong></strong><small>Queued · Preparing index</small></div>
+      <div><strong></strong><small class="ingestion-stage" role="status">Preparing upload</small></div>
       <button class="source-menu" type="button" aria-label="Uploading source" disabled>&#10005;</button>
     `;
     card.querySelector("strong").textContent = file.name;
@@ -728,14 +799,15 @@ async function uploadFiles(files) {
     formData.append("notebook_id", notebookId);
     try {
       const source = await apiRequest("/sources/prepared/upload", { method: "POST", body: formData });
-      card.querySelector("small").textContent = "Extracting and indexing";
-      await apiRequest(`/sources/prepared/${source.source_id}/extract`, { method: "POST" });
+      await extractWithProgress(source.source_id, card.querySelector("small"), ocrEnabled);
       card.querySelector("small").textContent = "Indexed";
       return true;
     } catch (error) {
       card.querySelector("small").textContent = `Failed · ${error.message}`;
       showToast(`Could not index ${file.name}`);
       return false;
+    } finally {
+      card.classList.remove("is-ingesting");
     }
   }));
   await loadNotebook();
@@ -775,6 +847,7 @@ async function ingestWebsite(endpoint, triggerButton) {
   const box = document.getElementById("websiteBox");
   const scrapeButton = document.getElementById("scrapeWebsite");
   const crawlButton = document.getElementById("crawlWebsite");
+  const status = document.getElementById("websiteExtractionStatus");
   const url = input.value.trim();
 
   if (!url) {
@@ -798,13 +871,14 @@ async function ingestWebsite(endpoint, triggerButton) {
       method: "POST",
       body: formData,
     });
-    await apiRequest(`/sources/prepared/${source.source_id}/extract`, { method: "POST" });
+    await extractWithProgress(source.source_id, status);
     await loadNotebook();
     input.value = "";
     showToast("Website source indexed");
   } catch (error) {
     showToast(`Website ingestion failed: ${error.message}`);
   } finally {
+    if (status) status.hidden = true;
     box.classList.remove("loading");
     box.setAttribute("aria-busy", "false");
     input.disabled = false;
@@ -1153,6 +1227,142 @@ document.addEventListener("keydown", (event) => {
 });
 
 document.getElementById("graphweaverButton").addEventListener("click", openMindMap);
+
+const chapterDialog = document.getElementById("chapterSummariesModal");
+const chapterSource = document.getElementById("chapterSummarySource");
+const generateChapterSummaries = document.getElementById("generateChapterSummaries");
+let chapterRequest;
+let chapterView = "summaries";
+
+async function showChapterSummaries(generate = false) {
+  chapterRequest?.abort();
+  const controller = new AbortController();
+  chapterRequest = controller;
+  const source = mindMapSources.find((item) => item.document_id === chapterSource.value);
+  const tree = document.getElementById("chapterSummaryTree");
+  const status = document.getElementById("chapterSummaryStatus");
+  const title = document.getElementById("chapterSummaryHeading");
+  const locations = document.getElementById("chapterSummaryLocations");
+  const text = document.getElementById("chapterSummaryText");
+  tree.replaceChildren();
+  text.replaceChildren();
+  locations.hidden = true;
+  const showFormulae = chapterView === "formulae";
+  title.textContent = showFormulae ? "Formulae" : "Select a section";
+  generateChapterSummaries.disabled = true;
+  generateChapterSummaries.textContent = generate ? "Generating…" : "Generate summaries";
+  chapterSource.disabled = generate || !mindMapSources.length;
+  status.textContent = source
+    ? (generate ? "Generating summaries and formulae…" : "Loading summaries…")
+    : "Add a source to view its study guide.";
+  if (!source) return;
+
+  try {
+    const path = `/sources/${encodeURIComponent(source.document_id)}/summaries`;
+    const sections = await apiRequest(path, { method: generate ? "POST" : "GET", signal: controller.signal });
+    if (controller.signal.aborted) return;
+    if (!sections.length) {
+      status.textContent = "Generate summaries to build this source’s study guide.";
+      return;
+    }
+    generateChapterSummaries.textContent = "Regenerate summaries";
+    if (showFormulae) {
+      let count = 0;
+      for (const section of sections) {
+        for (const formula of section.formulas) {
+          const card = document.createElement("article");
+          card.className = "formula-sheet-entry";
+          const name = document.createElement("h4");
+          name.textContent = formula.formula_name;
+          const reference = document.createElement("p");
+          reference.className = "chapter-locations";
+          reference.textContent = formula.chapter_name || section.section_name;
+          const expression = document.createElement("div");
+          expression.className = "formula-sheet-expression";
+          expression.textContent = formula.expression;
+          if (window.katex && /[\\$=+*/^_<>≤≥≈×÷∑√−-]/.test(formula.expression)) {
+            let latex = formula.expression.trim().replace(
+              /^\$\$([\s\S]*)\$\$$|^\$([\s\S]*)\$$|^\\\[([\s\S]*)\\\]$|^\\\(([\s\S]*)\\\)$/,
+              "$1$2$3$4",
+            ).replace(/_\s*\{\s*_\s*\{([^{}]+)\}\s*\}/g, "_{$1}");
+            if (/(?<!\\)&/.test(latex) && !/^\\begin\s*\{/.test(latex)) {
+              latex = "\\begin{aligned}" + latex + "\\end{aligned}";
+            }
+            try {
+              window.katex.render(latex, expression, { displayMode: true });
+            } catch {
+              expression.textContent = formula.expression;
+            }
+          }
+          const description = document.createElement("p");
+          description.textContent = formula.description;
+          card.append(name, reference, expression, description);
+          text.appendChild(card);
+          count++;
+        }
+      }
+      status.textContent = count ? `${count} ${count === 1 ? "formula" : "formulae"}` : "No formulae found in this source.";
+      return;
+    }
+    status.textContent = `${sections.length} ${sections.length === 1 ? "section" : "sections"}`;
+    const root = document.createElement("details");
+    root.open = true;
+    const label = document.createElement("summary");
+    label.textContent = source.title;
+    const list = document.createElement("ul");
+    for (const section of sections) {
+      const branch = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = section.section_name;
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", () => {
+        list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+        button.setAttribute("aria-pressed", "true");
+        title.textContent = section.section_name;
+        locations.textContent = `Tokens ${section.token_range[0].toLocaleString()}–${section.token_range[1].toLocaleString()}`;
+        locations.hidden = false;
+        renderFormattedText(text, section.description);
+        text.parentElement.scrollTop = 0;
+      });
+      branch.appendChild(button);
+      list.appendChild(branch);
+    }
+    root.append(label, list);
+    tree.appendChild(root);
+    list.querySelector("button")?.click();
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      status.textContent = `Could not ${generate ? "generate" : "load"} summaries. ${error.message}`;
+      generateChapterSummaries.textContent = "Generate summaries";
+    }
+  } finally {
+    if (!controller.signal.aborted) {
+      generateChapterSummaries.disabled = false;
+      chapterSource.disabled = false;
+    }
+  }
+}
+
+function openSourceGuide(view) {
+  chapterView = view;
+  document.getElementById("chapterSummariesTitle").textContent =
+    view === "formulae" ? "Formulae sheet" : "Source summaries";
+  const previous = chapterSource.value;
+  chapterSource.replaceChildren(...mindMapSources.map((source) =>
+    new Option(source.title, source.document_id)));
+  chapterSource.disabled = !mindMapSources.length;
+  if (!mindMapSources.length) chapterSource.add(new Option("No sources yet", ""));
+  if (mindMapSources.some((source) => source.document_id === previous)) chapterSource.value = previous;
+  chapterDialog.showModal();
+  showChapterSummaries();
+}
+document.getElementById("chapterSummariesButton").addEventListener("click", () => openSourceGuide("summaries"));
+document.getElementById("formulaeSheetButton").addEventListener("click", () => openSourceGuide("formulae"));
+generateChapterSummaries.addEventListener("click", () => showChapterSummaries(true));
+chapterSource.addEventListener("change", () => showChapterSummaries());
+chapterDialog.addEventListener("close", () => chapterRequest?.abort());
+
 document.getElementById("generateMap").addEventListener("click", generateSelectedMindMap);
 document.getElementById("regenerateMap").addEventListener("click", generateSelectedMindMap);
 document.getElementById("mindMapSource").addEventListener("change", showSelectedMindMap);

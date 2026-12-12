@@ -8,7 +8,7 @@ from app.services.rag.weaviate_service import WeaviateService
 
 async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> ChatResponse:
     query = request.query
-    embedded_query = await asyncio.to_thread(embed_query, query=query)
+    embedded_query = await embed_query(query)
 
     retrieved_chunks = await asyncio.to_thread(
         weaviate_service.retrieve_chunks,
@@ -28,7 +28,7 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> ChatRes
             condensed_children.append(chunk)
             parent_count_map[chunk.parent_id] = count+1
 
-    reranked_children = await asyncio.to_thread(rerank_chunks,query=query,chunks=condensed_children)
+    reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
 
     parents = await asyncio.to_thread(weaviate_service.get_parents,reranked_children,limit=3)
 

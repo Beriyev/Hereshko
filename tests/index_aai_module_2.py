@@ -1,10 +1,12 @@
 """Index the saved AAI Module 2 document for manual retrieval testing."""
+import asyncio
 import json
 from pathlib import Path
 from uuid import uuid4
 
 from app.core.normalization import Block, Document, SourceLocation
 from app.services.ingestion.indexing import index_document
+from app.services.rag.embeddings import close_embeddings_client
 from app.services.rag.weaviate_service import WeaviateService
 
 for path in Path("data/persist").glob("*/document.json"):
@@ -26,10 +28,18 @@ for boundary in document.raw_metadata.get("boundaries", []):
             locations=[SourceLocation(page_number=boundary.get("page_number"))],
         ))
 
-service = WeaviateService()
-try:
-    index_document(document, service)
-    print(f"Notebook ID: {document.notebook_id}", flush=True)
-    print(f"Document ID: {document.document_id}", flush=True)
-finally:
-    service.close()
+async def main() -> None:
+    service = WeaviateService()
+    try:
+        await index_document(document, service)
+        print(f"Notebook ID: {document.notebook_id}", flush=True)
+        print(f"Document ID: {document.document_id}", flush=True)
+    finally:
+        try:
+            await close_embeddings_client()
+        finally:
+            service.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

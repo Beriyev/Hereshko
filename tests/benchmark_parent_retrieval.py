@@ -6,6 +6,7 @@ are inserted under a new document ID and removed after the run.
 """
 import json
 import argparse
+import asyncio
 import statistics
 import sys
 import time
@@ -14,8 +15,8 @@ from uuid import uuid4
 
 from app.core.normalization import Block, Document, SourceLocation
 from app.services.ingestion.indexing import index_document
-from app.services.rag.embeddings import embed_query
-from app.services.rag.reranker import initialize_reranker, rerank_chunks
+from app.services.rag.embeddings import close_embeddings_client, embed_query
+from app.services.rag.reranker import rerank_chunks
 from app.services.rag.weaviate_service import WeaviateService
 from app.services.rag.chunker import build_parents, build_children
 import torch
@@ -32,7 +33,7 @@ PROBES = [
 ]
 
 
-def run() -> None:
+async def run() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("--embedding", choices=["qwen", "jina"], default="qwen")
@@ -70,7 +71,7 @@ def run() -> None:
         started = time.perf_counter()
         for document in sources:
             if model is None:
-                index_document(document, service)
+                await index_document(document, service)
             else:
                 for parent in build_parents(document):
                     children = build_children(parent)
@@ -82,15 +83,14 @@ def run() -> None:
                     for child, vector in zip(children, vectors):
                         service.insert_child(child, vector)
         print(f"Indexing completed in {time.perf_counter() - started:.1f}s", flush=True)
-        initialize_reranker()
         warm_query = PROBES[0][0]
         if model is None:
-            warm_vector = embed_query(warm_query)
+            warm_vector = await embed_query(warm_query)
         else:
             vector = model.encode(texts=[warm_query], task="retrieval", prompt_name="query")
             warm_vector = torch.nn.functional.normalize(torch.as_tensor(vector).float(), dim=-1)[0].tolist()
         warm_children = service.retrieve_chunks(warm_query, warm_vector, notebook_id, limit=15)
-        service.get_parents(rerank_chunks(warm_query, warm_children), limit=3)
+        service.get_parents(await rerank_chunks(warm_query, warm_children), limit=3)
         print("Warm-up complete", flush=True)
 
         page_hits = 0
@@ -100,13 +100,13 @@ def run() -> None:
         for query, expected_page, phrases in PROBES:
             started = time.perf_counter()
             if model is None:
-                query_vector = embed_query(query)
+                query_vector = await embed_query(query)
             else:
                 vector = model.encode(texts=[query], task="retrieval", prompt_name="query")
                 query_vector = torch.nn.functional.normalize(torch.as_tensor(vector).float(), dim=-1)[0].tolist()
             candidates = service.retrieve_chunks(query, query_vector, notebook_id, limit=15)
             rerank_started = time.perf_counter()
-            ranked = rerank_chunks(query, candidates)
+            ranked = await rerank_chunks(query, candidates)
             rerank_elapsed = time.perf_counter() - rerank_started
             rerank_times.append(rerank_elapsed)
             parents = service.get_parents(ranked, limit=3)
@@ -130,8 +130,9 @@ def run() -> None:
             for document in sources:
                 service.delete_document_chunks(document.document_id)
         finally:
+            await close_embeddings_client()
             service.close()
 
 
 if __name__ == "__main__":
-    run()
+    asyncio.run(run())
