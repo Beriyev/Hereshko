@@ -84,8 +84,8 @@ flowchart TB
     subgraph chat["L1 chat"]
         query["OpenRouter query embedding"] --> search["Notebook-scoped hybrid search"]
         search --> rerank["Cohere reranking through OpenRouter"]
-        rerank --> parents["Load parent passages"]
-        parents --> answer["OpenRouter cited answer"]
+        rerank --> children["Load ordered child groups"]
+        children --> answer["OpenRouter cited answer"]
     end
 
     api --> prepare
@@ -107,9 +107,11 @@ The API, notebook data, and vector index run locally. OpenRouter receives source
 ### Source ingestion and L1 retrieval
 
 1. The API prepares the file or web page, then normalizes it into blocks. PDF and PowerPoint blocks retain available headings and page or slide locations. For detected figures, ingestion saves the crop and asks the vision model for a searchable description. The normalized block falls back to a caption or generic label when a description is unavailable.
-2. The chunker groups whole blocks into parent passages targeting 1,500 tokens. It splits text into 256-token child passages with zero overlap and adds the source title and available heading path. Tables become individual children. The indexer embeds the children in batches and stores them with their parent passages in Weaviate. The API saves the normalized document and registers the notebook source after indexing succeeds.
-3. L1 embeds the question, then combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and loads up to three distinct parents in reranked order.
-4. The chat model uses the parent passages and available conversation context to generate an answer. Citations point to supporting passages with available source locations. When the answer includes an inline figure, the browser uses the response's image mapping to load the original crop.
+2. The chunker groups whole blocks into parent passages targeting 1,500 tokens, then groups whole blocks into child passages targeting 256 tokens. Blocks are never split, so a passage can exceed its target. Each child carries the locations of its blocks, its order within the parent, the source title, and the starting heading path. The indexer embeds the children in batches and stores them with their parent passages in Weaviate. The API saves the normalized document and registers the notebook source after indexing succeeds.
+3. L1 embeds the question, then combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and selects up to three distinct parent groups in reranked order. It fetches each group's children in their original order.
+4. The chat model uses those children and available conversation context to generate an answer. Citations point to individual supporting children with their available source locations. When the answer includes an inline figure, the browser uses the response's image mapping to load the original crop.
+
+Reindex sources created before child ordering and location metadata were added to use the current L1 retrieval and citations.
 
 ### Source summaries and formulae
 
