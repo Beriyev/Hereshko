@@ -66,7 +66,6 @@ async def index_document(document: Document, weaviate_service: WeaviateService) 
             try:
                 await asyncio.shield(write)
             except asyncio.CancelledError:
-                # A worker thread can keep writing after its caller is cancelled.
                 await asyncio.gather(write, return_exceptions=True)
                 raise
     except (Exception, asyncio.CancelledError) as error:

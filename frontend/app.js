@@ -1248,12 +1248,13 @@ async function showChapterSummaries(generate = false) {
   text.replaceChildren();
   locations.hidden = true;
   const showFormulae = chapterView === "formulae";
-  title.textContent = showFormulae ? "Formulae" : "Select a section";
+  const showProcedures = chapterView === "procedures";
+  title.textContent = showFormulae ? "Formulae" : showProcedures ? "Procedures" : "Select a section";
   generateChapterSummaries.disabled = true;
   generateChapterSummaries.textContent = generate ? "Generating…" : "Generate summaries";
   chapterSource.disabled = generate || !mindMapSources.length;
   status.textContent = source
-    ? (generate ? "Generating summaries and formulae…" : "Loading summaries…")
+    ? (generate ? "Generating study guide…" : "Loading summaries…")
     : "Add a source to view its study guide.";
   if (!source) return;
 
@@ -1266,6 +1267,31 @@ async function showChapterSummaries(generate = false) {
       return;
     }
     generateChapterSummaries.textContent = "Regenerate summaries";
+    if (showProcedures) {
+      let count = 0;
+      for (const section of sections) {
+        for (const procedure of section.procedures || []) {
+          const card = document.createElement("article");
+          card.className = "formula-sheet-entry";
+          const name = document.createElement("h4");
+          name.textContent = procedure.procedure_name;
+          const reference = document.createElement("p");
+          reference.className = "chapter-locations";
+          reference.textContent = section.section_name;
+          const steps = document.createElement("ol");
+          for (const step of procedure.steps) {
+            const item = document.createElement("li");
+            item.textContent = step;
+            steps.appendChild(item);
+          }
+          card.append(name, reference, steps);
+          text.appendChild(card);
+          count++;
+        }
+      }
+      status.textContent = count ? `${count} ${count === 1 ? "procedure" : "procedures"}` : "No procedures found in this source.";
+      return;
+    }
     if (showFormulae) {
       let count = 0;
       for (const section of sections) {
@@ -1320,7 +1346,9 @@ async function showChapterSummaries(generate = false) {
         list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
         button.setAttribute("aria-pressed", "true");
         title.textContent = section.section_name;
-        locations.textContent = `Tokens ${section.token_range[0].toLocaleString()}–${section.token_range[1].toLocaleString()}`;
+        const range = section.character_range || section.token_range;
+        const unit = section.character_range ? "Characters" : "Tokens";
+        locations.textContent = `${unit} ${range[0].toLocaleString()}–${range[1].toLocaleString()}`;
         locations.hidden = false;
         renderFormattedText(text, section.description);
         text.parentElement.scrollTop = 0;
@@ -1347,7 +1375,7 @@ async function showChapterSummaries(generate = false) {
 function openSourceGuide(view) {
   chapterView = view;
   document.getElementById("chapterSummariesTitle").textContent =
-    view === "formulae" ? "Formulae sheet" : "Source summaries";
+    view === "formulae" ? "Formulae sheet" : view === "procedures" ? "Procedures" : "Source summaries";
   const previous = chapterSource.value;
   chapterSource.replaceChildren(...mindMapSources.map((source) =>
     new Option(source.title, source.document_id)));
@@ -1359,6 +1387,7 @@ function openSourceGuide(view) {
 }
 document.getElementById("chapterSummariesButton").addEventListener("click", () => openSourceGuide("summaries"));
 document.getElementById("formulaeSheetButton").addEventListener("click", () => openSourceGuide("formulae"));
+document.getElementById("proceduresSheetButton").addEventListener("click", () => openSourceGuide("procedures"));
 generateChapterSummaries.addEventListener("click", () => showChapterSummaries(true));
 chapterSource.addEventListener("change", () => showChapterSummaries());
 chapterDialog.addEventListener("close", () => chapterRequest?.abort());
