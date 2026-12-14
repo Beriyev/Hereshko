@@ -32,6 +32,13 @@ import asyncio
 
 logger = logging.getLogger(__name__)
 
+EXCLUDED_PICTURE_LABELS = {
+    "logo", "icon", "stamp", "signature", "qr_code", "bar_code",
+    "calendar", "crossword_puzzle", "music", "other",
+}
+MIN_EXCLUSION_CONFIDENCE = 0.8
+SKIP_IMAGE = "SKIP_IMAGE"
+
 pdf_pipeline_options = PdfPipelineOptions(
     accelerator_options=AcceleratorOptions(
         device=AcceleratorDevice.CUDA if torch.cuda.is_available() else AcceleratorDevice.CPU,
@@ -41,12 +48,14 @@ pdf_pipeline_options = PdfPipelineOptions(
         max_level=6,
     ),
     do_formula_enrichment=True,
+    do_picture_classification=True,
     generate_picture_images=True,
-    images_scale=1.0
+    images_scale=2.0
 )
 
 ppt_pipeline_options = PowerpointFormatOption(
     pipeline_options=ConvertPipelineOptions(
+        do_picture_classification=True,
         accelerator_options=AcceleratorOptions(
             device=(
                 AcceleratorDevice.CUDA if torch.cuda.is_available() else AcceleratorDevice.CPU
@@ -107,7 +116,12 @@ async def _describe_images(image: Image, heading_path: str, caption: str) -> str
                     {
                         "type": "text",
                         "text": (
-                            "Describe this figure concisely for document retrieval. "
+                            "Only describe images with substantive content useful for document retrieval, "
+                            "such as a diagram, chart, informative photograph, or readable source material. "
+                            "If the image is blank or contains only decoration, a logo, a watermark, "
+                            f"or slide background graphics, return exactly {SKIP_IMAGE}. "
+                            "Judge the visible image itself. A caption or section heading alone does not "
+                            "make the image informative. For informative images, describe them concisely. "
                             "Include visible labels, arrows, and relationships. "
                             "Distinguish visible details from inferences, and "
                             "say when a detail is unclear.\n\n"
@@ -127,8 +141,8 @@ async def _describe_images(image: Image, heading_path: str, caption: str) -> str
     )
     if not response.choices:
         return None
-    desciption=response.choices[0].message.content
-    return desciption.strip() if desciption and desciption.strip() else None
+    description = response.choices[0].message.content
+    return (description or "").strip() or None
 
 async def ingest_pdf(path: Path, source_id: str, notebook_id: str, filename: str, ocr_enabled: bool = False) -> Document:
     suff = path.suffix.lower()
@@ -170,12 +184,20 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
 
         heading_path = [lvl for _,lvl in active_headings]
 
-        description = None
         image = None
         heading = ""
         caption=""
 
         if isinstance(item,PictureItem):
+            classification = item.meta.classification if item.meta else None
+            if classification and classification.predictions:
+                prediction = classification.get_main_prediction()
+                if (
+                    prediction.class_name in EXCLUDED_PICTURE_LABELS
+                    and prediction.confidence is not None
+                    and prediction.confidence >= MIN_EXCLUSION_CONFIDENCE
+                ):
+                    continue
             image = item.get_image(document)
             if image is None:
                 continue
@@ -240,31 +262,35 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
                     heading_path=heading_path,
                     locations=locations
                 )
-                image_directory = document_directory(source_id) / "images"
-                image_directory.mkdir(parents=True, exist_ok=True)
-                image.save(image_directory / f"{block.block_id}.png", format="PNG")
                 blocks_list.append(block)
 
                 task = asyncio.create_task(_describe_images(image=image, heading_path=heading, caption=caption))
-                job_list.append((block,task))
-    descriptions = await asyncio.gather(*(job for _, job in job_list), return_exceptions=True)
+                job_list.append((block, image, task))
+    descriptions = await asyncio.gather(*(job for _, _, job in job_list), return_exceptions=True)
     skipped_descriptions = 0
-    for (block,_),description in zip(job_list,descriptions):
+    discarded_image_ids = set()
+    for (block, image, _), description in zip(job_list, descriptions):
+        if description == SKIP_IMAGE:
+            discarded_image_ids.add(block.block_id)
+            continue
         if isinstance(description, APIStatusError) and description.status_code == 402:
             skipped_descriptions += 1
         elif isinstance(description, APIError):
             logger.warning("Could not describe figure %s in source %s: %s", block.block_id, source_id, description)
         elif isinstance(description, BaseException):
             raise description
-        elif description:
+
+        image_directory = document_directory(source_id) / "images"
+        image_directory.mkdir(parents=True, exist_ok=True)
+        image.save(image_directory / f"{block.block_id}.png", format="PNG")
+        if isinstance(description, str):
             block.text = f"|image|{source_id}:{block.block_id}|/image|\n{description}"
-            description_path = (
-                document_directory(source_id) / "images" / f"{block.block_id}_description.txt"
-            )
+            description_path = image_directory / f"{block.block_id}_description.txt"
             description_path.write_text(description,encoding="utf-8")
     if skipped_descriptions:
         logger.warning("OpenRouter returned 402 for %d figure descriptions in source %s", skipped_descriptions, source_id)
 
+    blocks_list = [block for block in blocks_list if block.block_id not in discarded_image_ids]
     document = Document(
         document_id=source_id,
         notebook_id=notebook_id,

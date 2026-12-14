@@ -352,11 +352,13 @@ def get_chat_summaries(notebook_id: str, session_id: str) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def get_notebook_overview(notebook_id: str, session_id: str) -> dict | None:
+def get_notebook_overview(notebook_id: str, session_id: str | None = None) -> dict | None:
     with get_connection() as connection:
         row = connection.execute(
-            "SELECT title, summary FROM notebook_overviews WHERE notebook_id = ? AND session_id = ?",
-            (notebook_id, session_id),
+            """SELECT title, summary FROM notebook_overviews
+               WHERE notebook_id = ? AND (? IS NULL OR session_id = ?)
+               ORDER BY (session_id = '') DESC, rowid DESC LIMIT 1""",
+            (notebook_id, session_id, session_id),
         ).fetchone()
     return dict(row) if row else None
 

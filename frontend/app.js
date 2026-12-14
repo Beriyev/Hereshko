@@ -203,7 +203,12 @@ async function streamText(target, text, formatted = false, citations = [], image
 function renderFormattedText(target, text, citations = [], images = {}) {
   target.replaceChildren();
   const imageMarkers = [];
-  const renderText = text.replace(/\|image\|([0-9a-f]{32}):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\|\/image\|/g, (marker, sourceId, blockId) => {
+  const mathExpressions = [];
+  const protectedText = text.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\$)\$(?!\$)[^\n$]+?\$(?!\$)/g, (expression) => {
+    const index = mathExpressions.push(expression) - 1;
+    return `HERESHKOMATH${index}TOKEN`;
+  });
+  const renderText = protectedText.replace(/\|image\|([0-9a-f]{32}):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\|\/image\|/g, (marker, sourceId, blockId) => {
     const index = imageMarkers.push({ marker, sourceId, blockId }) - 1;
     return `HERESHKOIMAGE${index}TOKEN`;
   });
@@ -231,6 +236,12 @@ function renderFormattedText(target, text, citations = [], images = {}) {
     renderBasicFormatting(target, renderText);
   }
 
+  if (mathExpressions.length) {
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      walker.currentNode.nodeValue = walker.currentNode.nodeValue.replace(/HERESHKOMATH(\d+)TOKEN/g, (marker, index) => mathExpressions[Number(index)] ?? marker);
+    }
+  }
   if (imageMarkers.length) decorateImageMarkers(target, imageMarkers, images);
   decorateCitationMarkers(target, citations);
   if (usedMarkdownRenderer) {
@@ -548,11 +559,11 @@ async function loadNotebook() {
   }
 }
 
-async function refreshNotebookOverview({ force = true } = {}) {
+async function refreshNotebookOverview({ force = false } = {}) {
   elements.summaryText.classList.add("refreshing");
 
   try {
-    const summaryUrl = `/notebooks/${notebookId}/summary?session_id=${encodeURIComponent(sessionId)}`;
+    const summaryUrl = `/notebooks/${notebookId}/summary`;
     if (!force) {
       const saved = await apiRequest(summaryUrl);
       if (saved) {
@@ -563,7 +574,7 @@ async function refreshNotebookOverview({ force = true } = {}) {
         return;
       }
     }
-    const payload = await apiRequest(summaryUrl, {
+    const payload = await apiRequest(force ? `${summaryUrl}?force=true` : summaryUrl, {
       method: "POST",
     });
     elements.generatedTitle.textContent = "";
@@ -901,7 +912,7 @@ document.getElementById("refreshSummary").addEventListener("click", async (event
   button.disabled = true;
 
   try {
-    await refreshNotebookOverview();
+    await refreshNotebookOverview({ force: true });
   } catch (error) {
     showToast(`Summary failed: ${error.message}`);
   } finally {
@@ -1274,14 +1285,14 @@ async function showChapterSummaries(generate = false) {
           const card = document.createElement("article");
           card.className = "formula-sheet-entry";
           const name = document.createElement("h4");
-          name.textContent = procedure.procedure_name;
+          renderFormattedText(name, procedure.procedure_name);
           const reference = document.createElement("p");
           reference.className = "chapter-locations";
           reference.textContent = section.section_name;
           const steps = document.createElement("ol");
           for (const step of procedure.steps) {
             const item = document.createElement("li");
-            item.textContent = step;
+            renderFormattedText(item, step);
             steps.appendChild(item);
           }
           card.append(name, reference, steps);

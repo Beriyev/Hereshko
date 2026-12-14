@@ -7,7 +7,7 @@ from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 from app.config import settings
-from app.core.chunking import ParentChunk
+from app.core.chunking import ChildChunk
 from app.core.exceptions import ChatError
 from app.core.notebook import GeneratedOverview
 from app.schemas.chat import ChatResponse, Citation
@@ -106,8 +106,14 @@ Formatting:
 
   Keep cells concise, put citations in the relevant cells or surrounding text,
   and do not use raw HTML tables.
-- Use $...$ for inline mathematics and $$...$$ for display mathematics. Use
-  LaTeX commands such as \\times for multiplication rather than asterisks.
+- Write mathematical symbols, variables, and equations in KaTeX-compatible
+  LaTeX. Wrap even standalone symbols in $...$, for example $\\theta$,
+  $V_{\\mathrm{out}}$, or $x \\leq 5$. Use $$...$$ on its own lines for
+  display equations, and use inline math in Markdown table cells.
+- Use standard commands such as \\times, \\pm, \\neq, and \\frac{a}{b}.
+  Group multi-character subscripts and superscripts with braces, balance
+  braces and math delimiters, and use a single backslash per command.
+  Keep Markdown emphasis, code fences, and citation markers outside math.
 - Use fenced code blocks for code when appropriate. Do not put citations inside
   a code block; cite the explanation around it instead.
 
@@ -119,7 +125,7 @@ async def answer_l1(
     notebook_id: str,
     session_id: str | None,
     query: str,
-    chunks: list[ParentChunk],
+    chunks: list[ChildChunk],
 ) -> ChatResponse:
     numbered_chunks = {}
     chunk_texts = []
@@ -180,7 +186,7 @@ async def answer_l1(
         chunk = numbered_chunks[number]
         citations.append(Citation(
             marker=number,
-            chunk_id=chunk.parent_id,
+            chunk_id=chunk.child_id,
             content=chunk.content,
             source_type=chunk.source_type.value,
             source_name=chunk.source_name,

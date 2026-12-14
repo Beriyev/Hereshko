@@ -29,9 +29,11 @@ class ParentChunk(BaseModel):
 class ChildChunk(BaseModel):
     child_id: str
     parent_id: str
+    order: int | None = None
     document_id: str
     notebook_id: str
     content: str
     source_type: SourceType
     source_name: str
     source_identifier: str
+    locations: list[SourceLocation] = Field(default_factory=list)

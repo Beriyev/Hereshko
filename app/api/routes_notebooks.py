@@ -185,11 +185,11 @@ def remove_all_notebook_sources(
 
 
 @router.get("/{notebook_id}/summary", response_model=SummaryResponse | None)
-async def get_saved_notebook_summary(notebook_id: str, session_id: str) -> SummaryResponse | None:
+async def get_saved_notebook_summary(notebook_id: str) -> SummaryResponse | None:
     notebook = await asyncio.to_thread(get_notebook, notebook_id)
     if notebook is None:
         raise HTTPException(status_code=404, detail="Notebook not found.")
-    overview = await asyncio.to_thread(get_notebook_overview, notebook_id, session_id)
+    overview = await asyncio.to_thread(get_notebook_overview, notebook_id)
     if overview is None:
         return None
     return SummaryResponse(
@@ -204,7 +204,14 @@ async def get_saved_notebook_summary(notebook_id: str, session_id: str) -> Summa
     "/{notebook_id}/summary",
     response_model=SummaryResponse,
 )
-async def generate_notebook_summary(notebook_id: str, session_id: str | None = None) -> SummaryResponse:
+async def generate_notebook_summary(
+    notebook_id: str, force: bool = False
+) -> SummaryResponse:
+    if not force:
+        saved = await get_saved_notebook_summary(notebook_id)
+        if saved is not None:
+            return saved
+
     notebook = get_notebook(notebook_id=notebook_id)
 
     if notebook is None:
@@ -239,8 +246,8 @@ async def generate_notebook_summary(notebook_id: str, session_id: str | None = N
         ) from error
 
     notebook_summaries[notebook_id] = summary.summary
-    if session_id:
-        await asyncio.to_thread(save_notebook_overview, notebook_id, session_id, summary.title, summary.summary)
+    # The empty session key stores the shared overview in the existing table.
+    await asyncio.to_thread(save_notebook_overview, notebook_id, "", summary.title, summary.summary)
 
     return SummaryResponse(
         title=summary.title,

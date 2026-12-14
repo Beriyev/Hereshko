@@ -1,6 +1,6 @@
 import weaviate
 from weaviate.classes.init import AdditionalConfig, Timeout 
-from weaviate.classes.query import Filter
+from weaviate.classes.query import Filter, Sort
 from weaviate.classes.config import Tokenization
 from app.core.chunking import Chunk, ParentChunk, ChildChunk
 from app.core.exceptions import IngestionError, RetrievalError
@@ -49,6 +49,8 @@ class WeaviateService:
                 properties=[
                     weaviate.classes.config.Property(name="child_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
                     weaviate.classes.config.Property(name="parent_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
+                    weaviate.classes.config.Property(name="order", data_type=weaviate.classes.config.DataType.INT),
+                    weaviate.classes.config.Property(name="locations", data_type=weaviate.classes.config.DataType.TEXT),
                     weaviate.classes.config.Property(name="document_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
                     weaviate.classes.config.Property(name="notebook_id", data_type=weaviate.classes.config.DataType.TEXT, tokenization=Tokenization.FIELD),
                     weaviate.classes.config.Property(name="content", data_type=weaviate.classes.config.DataType.TEXT),
@@ -57,6 +59,15 @@ class WeaviateService:
                     weaviate.classes.config.Property(name="source_identifier", data_type=weaviate.classes.config.DataType.TEXT),
                 ],
             )
+        else:
+            collection = self.client.collections.get("ChildChunks")
+            existing_properties = {prop.name for prop in collection.config.get().properties}
+            for name, data_type in (("order", weaviate.classes.config.DataType.INT),
+                                    ("locations", weaviate.classes.config.DataType.TEXT)):
+                if name not in existing_properties:
+                    collection.config.add_property(
+                        weaviate.classes.config.Property(name=name, data_type=data_type)
+                    )
 
     def reset_collection(self) -> None:
         self.client.collections.delete("Chunks")
@@ -86,18 +97,22 @@ class WeaviateService:
     def insert_child(self, child: ChildChunk, embedding: list[float]) -> None:
         collection = self.client.collections.get("ChildChunks")
         try:
+            properties: dict[str, str | int] = {
+                "child_id": child.child_id,
+                "parent_id": child.parent_id,
+                "document_id": child.document_id,
+                "notebook_id": child.notebook_id,
+                "content": child.content,
+                "source_type": child.source_type.value,
+                "source_name": child.source_name,
+                "source_identifier": child.source_identifier,
+                "locations": json.dumps(child.model_dump(mode="json")["locations"]),
+            }
+            if child.order is not None:
+                properties["order"] = child.order
             collection.data.insert(
                 uuid=child.child_id,
-                properties={
-                    "child_id": child.child_id,
-                    "parent_id": child.parent_id,
-                    "document_id": child.document_id,
-                    "notebook_id": child.notebook_id,
-                    "content": child.content,
-                    "source_type": child.source_type.value,
-                    "source_name": child.source_name,
-                    "source_identifier": child.source_identifier,
-                },
+                properties=properties,
                 vector=embedding,
             )
         except Exception as error:
@@ -152,6 +167,8 @@ class WeaviateService:
             child_chunk = ChildChunk(
                 child_id=cast(str, chunk.properties["child_id"]),
                 parent_id=cast(str, chunk.properties["parent_id"]),
+                order=cast(int | None, chunk.properties.get("order")),
+                locations=json.loads(cast(str, chunk.properties.get("locations") or "[]")),
                 document_id=cast(str, chunk.properties["document_id"]),
                 notebook_id=cast(str, chunk.properties["notebook_id"]),
                 content=cast(str, chunk.properties["content"]),
@@ -205,6 +222,43 @@ class WeaviateService:
             parent_chunk_list.append(ParentChunk.model_validate(properties))
 
         return parent_chunk_list
+
+    def get_ordered_children(self, children: list[ChildChunk], notebook_id: str, limit: int = 3) -> list[ChildChunk]:
+        if limit <= 0:
+            return []
+        parent_ids = list(dict.fromkeys(child.parent_id for child in children))[:limit]
+        if not parent_ids:
+            return []
+        collection = self.client.collections.get("ChildChunks")
+        result: list[ChildChunk] = []
+        try:
+            for parent_id in parent_ids:
+                offset = 0
+                page_size = 100
+                group: list[ChildChunk] = []
+                while True:
+                    response = collection.query.fetch_objects(
+                        filters=(Filter.by_property("parent_id").equal(parent_id)
+                                 & Filter.by_property("notebook_id").equal(notebook_id)),
+                        sort=Sort.by_property("order", ascending=True),
+                        limit=page_size,
+                        offset=offset,
+                    )
+                    for obj in response.objects:
+                        properties = dict(obj.properties)
+                        locations = json.loads(cast(str, properties.get("locations") or "[]"))
+                        group.append(ChildChunk.model_validate({**properties, "locations": locations}))
+                    if len(response.objects) < page_size:
+                        break
+                    offset += page_size
+                if not group or any(child.order is None for child in group):
+                    raise RetrievalError("Child order is missing; reindex the source before searching it.")
+                result.extend(group)
+        except RetrievalError:
+            raise
+        except Exception as error:
+            raise RetrievalError(f"Failed to fetch ordered child chunks: {error}") from error
+        return result
         
 
         

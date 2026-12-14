@@ -91,16 +91,29 @@ class NotebookSummaryTests(unittest.TestCase):
 
 
 class SummaryRouteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_saved_overview_is_loaded_for_session(self):
+    async def test_post_reuses_saved_summary_unless_forced(self):
+        from app.api import routes_notebooks
+
+        notebook = {"source_count": 1, "updated_at": "2026-10-07T00:00:00+00:00"}
+        with patch.object(routes_notebooks, "get_notebook", return_value=notebook), patch.object(
+            routes_notebooks, "get_notebook_overview", return_value={"title": "Title", "summary": "Saved"}
+        ) as lookup, patch.object(routes_notebooks, "generate_preview_summary") as generate:
+            self.assertEqual(
+                (await routes_notebooks.generate_notebook_summary("nb-1")).summary, "Saved"
+            )
+            lookup.assert_called_once_with("nb-1")
+            generate.assert_not_called()
+
+    async def test_saved_overview_is_loaded_by_notebook(self):
         from app.api import routes_notebooks
 
         notebook = {"source_count": 1, "updated_at": "2026-10-07T00:00:00+00:00"}
         with patch.object(routes_notebooks, "get_notebook", return_value=notebook), patch.object(
             routes_notebooks, "get_notebook_overview", return_value={"title": "Title", "summary": "Saved"}
         ) as get_overview:
-            response = await routes_notebooks.get_saved_notebook_summary("nb-1", "session-1")
+            response = await routes_notebooks.get_saved_notebook_summary("nb-1")
         self.assertEqual(response.summary, "Saved")
-        get_overview.assert_called_once_with("nb-1", "session-1")
+        get_overview.assert_called_once_with("nb-1")
 
     async def test_generated_summary_is_saved(self):
         from app.api import routes_notebooks
@@ -112,8 +125,17 @@ class SummaryRouteTests(unittest.IsolatedAsyncioTestCase):
             routes_notebooks, "list_sources", return_value=[{"title": "Source", "metadata": {"preview_text": "Text"}}]
         ), patch.object(routes_notebooks, "generate_preview_summary", return_value=overview), patch.object(
             routes_notebooks, "notebook_summaries", {}
-        ) as summaries:
+        ) as summaries, patch.object(
+            routes_notebooks, "get_notebook_overview", side_effect=[None, AssertionError("Refresh must skip lookup")]
+        ) as lookup, patch.object(
+            routes_notebooks, "save_notebook_overview"
+        ) as save:
             response = await routes_notebooks.generate_notebook_summary("nb-1")
+            refreshed = await routes_notebooks.generate_notebook_summary("nb-1", force=True)
+        lookup.assert_called_once_with("nb-1")
+        self.assertEqual(save.call_count, 2)
+        save.assert_called_with("nb-1", "", "Title", "Generated overview")
+        self.assertEqual(refreshed.summary, "Generated overview")
         self.assertEqual(summaries["nb-1"], "Generated overview")
         self.assertEqual(response.summary, "Generated overview")
 

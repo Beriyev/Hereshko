@@ -71,7 +71,7 @@ def split_into_sections(document: Document) -> list[tuple[str, tuple[int, int]]]
     sections = []
     start = 0
 
-    for end in boundaries:
+    for end in sorted({offset for offset in boundaries if 0 < offset < len(source_text)}):
         section_text = source_text[start:end]
         sections.append((section_text, (start, end)))
         start = end

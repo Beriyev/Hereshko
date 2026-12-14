@@ -30,8 +30,11 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> ChatRes
 
     reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
 
-    parents = await asyncio.to_thread(weaviate_service.get_parents,reranked_children,limit=3)
+    children = await asyncio.to_thread(
+        weaviate_service.get_ordered_children, reranked_children,
+        notebook_id=request.notebook_id, limit=3,
+    )
 
-    l1_response = await answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=request.query,chunks=parents)
+    l1_response = await answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=request.query,chunks=children)
 
     return l1_response
