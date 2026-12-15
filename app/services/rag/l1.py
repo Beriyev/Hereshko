@@ -4,10 +4,13 @@ from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.rag.embeddings import embed_query
 from app.services.rag.llm import answer_l1
 from app.services.rag.reranker import rerank_chunks
+from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
 
 async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> ChatResponse:
     query = request.query
+    if request.session_id:
+        query = await resolve(request.notebook_id, request.session_id, query)
     embedded_query = await embed_query(query)
 
     retrieved_chunks = await asyncio.to_thread(
@@ -35,6 +38,6 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> ChatRes
         notebook_id=request.notebook_id, limit=3,
     )
 
-    l1_response = await answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=request.query,chunks=children)
+    l1_response = await answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=query,chunks=children)
 
     return l1_response
