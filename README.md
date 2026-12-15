@@ -40,7 +40,7 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 
 1. Create or open a notebook at [localhost:4173](http://localhost:4173).
 2. Upload a file or paste a web page URL and choose **Scrape site**. For scanned PDFs, enable **OCR for PDFs** before uploading. OCR is off by default.
-3. Wait for indexing, then ask a question in **L1**. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its description when available.
+3. Wait for indexing, then ask a question in **L1**. Click **L1** beside the chat input to switch to **L2** for questions that need several searches. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its description when available.
 4. Use **Studio** to study a single source, or refresh the notebook overview for a short introduction based on the first 2,000 characters of each source.
 
 | Source | What Hereshko extracts |
@@ -51,11 +51,11 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 | Plain text (`.txt`) | UTF-8 text. |
 | Web page | Main text from a single URL. Playwright Chromium can retry pages that return no visible text. |
 
-The current app supports L1 chat and single-page scraping. Deep research (L2), site crawling, and YouTube ingestion are unavailable.
+Web scraping supports individual pages. Site crawling and YouTube ingestion are unavailable.
 
 ### Study tools
 
-- **Source summaries** generates a study guide from the selected source's saved extraction. Choose a source and click **Generate summaries**, then select a section in the tree to read its summary. Each section shows its token range within the source.
+- **Source summaries** opens the selected source's saved study guide. If the source has no guide yet, click **Generate summaries** to build one from its saved extraction. Select a section in the tree to read its summary and see its character range. Older guides may show token ranges.
 - **Formulae sheet** uses the same saved study guide. It displays the formulas and inequalities identified by the study model, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX. Generating or regenerating from either view updates both.
 - **GraphWeaver** generates an interactive mind map from the selected source. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
 - **TestWeaver** generates multiple-choice practice from a selected source. Check your answers to see scores and explanations. The written-question mode is currently blocked during expected-answer generation.
@@ -113,6 +113,12 @@ The API, notebook data, and vector index run locally. OpenRouter receives source
 
 Reindex sources created before child ordering and location metadata were added to use the current L1 retrieval and citations.
 
+### L2 retrieval
+
+L2 resolves follow-up questions against session history when a session is available. The decomposer uses the resolved question and any saved source summaries in the notebook to identify up to six information needs. Sources without a saved guide can still contribute indexed passages to the answer.
+
+L2 embeds the information needs in a batch and retrieves up to 25 child chunks per need within the notebook. It deduplicates the results by chunk ID and generates one cited answer. The progress panel shows what L2 is searching for and whether each search found matches. `POST /chat/l2` streams these events and the final answer as newline-delimited JSON. When a session is present, the resolved question and its information needs are saved together with the final answer as one exchange.
+
 ### Source summaries and formulae
 
 ```mermaid
@@ -125,7 +131,7 @@ flowchart LR
     source --> map["GraphWeaver mind map"]
 ```
 
-The study guide runs on demand. PDF and PowerPoint sections are built from whole extracted blocks, while Word, text, and web sources use a recursive text splitter. Sections target roughly 25,000 tokens. The study model returns a structured summary and any formulas it identifies for each section. Successful sections are saved together for both views. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
+The study guide runs on demand. The study model identifies chapter or topic boundaries at extracted block starts and returns structured summaries, formulas, and procedures for the resulting sections. Successful sections are saved in `summaries.json`, which the Studio views and L2 read on later requests. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
 
 ### TestWeaver generation and grading
 
@@ -157,7 +163,7 @@ Override these defaults in `.env` and restart the backend. The reranker is set i
 
 | Purpose | Setting | Default |
 | --- | --- | --- |
-| L1 answers | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1017:nitro` |
+| Chat answers, query resolution, and L2 decomposition | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1017:nitro` |
 | Source summaries, formulae, maps, and tests | `OPENROUTER_STUDY_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
 | Notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
 | Figure descriptions | `OPENROUTER_VLM_MODEL` | `minimax/minimax-m3.1-flash` |

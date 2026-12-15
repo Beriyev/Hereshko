@@ -11,6 +11,10 @@ from app.services.rag.weaviate_service import WeaviateService
 from app.storage.persistence import document_directory
 
 from uuid import UUID
+from app.services.rag.l2 import l2
+from fastapi.responses import StreamingResponse
+
+import json
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -50,5 +54,33 @@ async def chat_l1(
     except Exception as error:
         logger.exception("L1 request failed")
         raise HTTPException(status_code=500, detail="The question could not be answered.") from error
+
+@router.post("/chat/l2", response_model=ChatResponse)
+async def chat_l2(
+    request: ChatRequest,
+    weaviate_service: WeaviateService = Depends(get_weaviate_service),
+):
+    if not request.query.strip():
+        raise HTTPException(status_code=400, detail="The question cannot be empty.")
+
+    async def event_stream():
+        try:
+            async for event in l2(
+                session_id=request.session_id,
+                request=request,
+                weaviate_service=weaviate_service
+            ):
+                yield json.dumps(event) + "\n"
+        except Exception:
+            yield json.dumps(
+                {
+                    "type" : "error",
+                    "message" : "The question could not be answered."
+                }
+            ) + "\n"
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson"
+    )
 
 

@@ -1,11 +1,10 @@
 import asyncio
 
-from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletionMessageParam
 
+from app.clients.openrouter_client import async_openrouter_client as client
 from app.config import settings
 from app.storage.database import get_chat_summaries, get_window
-
-from openai.types.chat import ChatCompletionMessageParam
 
 
 RESOLVER_PROMPT = """
@@ -47,11 +46,6 @@ History:
 {history}
 """.strip()
 
-client = AsyncOpenAI(
-    api_key=settings.openrouter_api_key.get_secret_value(),
-    base_url="https://openrouter.ai/api/v1",
-)
-
 def get_history(notebook_id: str, session_id: str) -> str:
     summaries = get_chat_summaries(notebook_id=notebook_id, session_id=session_id)
     messages = get_window(notebook_id=notebook_id, session_id=session_id)
@@ -90,7 +84,7 @@ async def resolve(notebook_id: str, session_id: str, message: str) -> str:
         messages=messages,
         model = settings.openrouter_chat_model,
         extra_body={
-            "session_id" : session_id
+            "session_id" : f"{session_id}_resolver"
         }
     )
     if not completion.choices:

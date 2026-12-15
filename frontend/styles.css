@@ -1002,16 +1002,14 @@ svg {
 .l2-questions { padding: 0 14px 12px; }
 .l2-question {
   border-top: 1px solid var(--line);
+  padding: 10px 0;
   animation: l2SlideIn 350ms ease-out both;
   animation-delay: calc(var(--l2-order, 0) * 80ms);
 }
-.l2-question > summary { padding: 10px 0; cursor: pointer; }
-.l2-question > summary span { color: #cbcbcb; }
-.l2-question > summary small { margin-left: 8px; color: var(--muted); }
-.l2-subanswer.message-bubble { max-width: 100%; border: 0; background: none; padding: 4px 0 10px; }
+.l2-question > span { color: #cbcbcb; }
+.l2-question > small { margin-left: 8px; color: var(--muted); }
 .l2-research.is-working > summary,
-.l2-question.is-searching > summary small { animation: l2Pulse 1.4s ease-in-out infinite; }
-.l2-question[open] .l2-subanswer { animation: l2SlideIn 250ms ease-out both; }
+.l2-question.is-searching > small { animation: l2Pulse 1.4s ease-in-out infinite; }
 
 @keyframes l2SlideIn {
   from { opacity: 0; transform: translateX(-10px); }

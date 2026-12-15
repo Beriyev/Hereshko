@@ -620,40 +620,31 @@ function createL2Panel(row) {
   return {
     async update(event) {
       if (event.type === "planned") {
-        heading.textContent = `L2 · Investigating ${event.questions.length} questions`;
+        heading.textContent = "L2 · Searching the notebook…";
         event.questions.forEach((question, index) => {
-          const item = document.createElement("details");
+          const item = document.createElement("div");
           item.className = "l2-question";
           item.style.setProperty("--l2-order", index);
-          const title = document.createElement("summary");
           const label = document.createElement("span");
           label.textContent = question;
           const status = document.createElement("small");
           status.textContent = "Waiting";
-          title.append(label, status);
-          const answer = document.createElement("div");
-          answer.className = "l2-subanswer message-bubble";
-          item.append(title, answer);
+          item.append(label, status);
           list.appendChild(item);
-          questions.push({ item, status, answer });
+          questions.push({ item, status, complete: false });
         });
-      } else if (event.type === "answering") {
+      } else if (event.type === "retrieving") {
         questions[event.index].status.textContent = "Searching…";
         questions[event.index].item.classList.add("is-searching");
-        questions[event.index].item.open = true;
-      } else if (event.type === "answered") {
+      } else if (event.type === "retrieved") {
         const question = questions[event.index];
         question.item.classList.remove("is-searching");
-        question.status.textContent = "Receiving answer…";
-        if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          await streamText(question.answer, event.answer, true, event.sources || [], event.images || {});
-        }
-        renderFormattedText(question.answer, event.answer, event.sources || [], event.images || {});
-        question.status.textContent = "Answered";
+        question.status.textContent = event.chunk_count ? "Matches found" : "No matches";
+        question.complete = true;
       } else if (event.type === "synthesizing") {
         heading.textContent = "L2 · Preparing final answer…";
       } else if (event.type === "done") {
-        heading.textContent = `L2 · ${questions.length} questions researched`;
+        heading.textContent = "L2 · Search complete";
         panel.classList.remove("is-working");
         panel.open = false;
       }
@@ -663,7 +654,7 @@ function createL2Panel(row) {
       panel.classList.remove("is-working");
       questions.forEach((question) => question.item.classList.remove("is-searching"));
       heading.textContent = `L2 · ${message}`;
-      questions.filter((question) => question.status.textContent !== "Answered")
+      questions.filter((question) => !question.complete)
         .forEach((question) => { question.status.textContent = "Not completed"; });
     },
   };

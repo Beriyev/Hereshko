@@ -62,8 +62,9 @@ def split_into_sections(document: Document) -> list[tuple[str, tuple[int, int]]]
             ).markers
 
             for marker in boundary_markers:
-                offset = int(marker[6:-1])
-                boundaries.append(offset)
+                offset = marker[6:-1]
+                if offset.isdecimal():
+                    boundaries.append(int(offset))
 
             current_window_length = 0
             current_window = []

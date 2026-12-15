@@ -26,3 +26,6 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[Citation]
     images: dict[str, str] = Field(default_factory=dict)
+
+class QueryList(BaseModel):
+    queries: list[str]

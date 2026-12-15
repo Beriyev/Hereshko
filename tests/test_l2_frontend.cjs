@@ -20,28 +20,31 @@ const source = fs.readFileSync("frontend/app.js", "utf8");
 const functions = source.slice(source.indexOf("function createL2Panel("), source.indexOf("async function submitPrompt("));
 const context = vm.createContext({
   document: { createElement: (tag) => new Element(tag) },
-  renderFormattedText: (element, text, sources) => { element.textContent = text; element.sources = sources; },
   scrollToLatest() {},
-  window: { matchMedia: () => ({ matches: false }) },
-  streamText: async (element, text) => { element.textContent = text; },
   TextDecoder,
   apiBaseUrl: "http://test",
 });
 vm.runInContext(functions, context);
 
 async function panelTest() {
-const row = new Element("div");
-const panel = context.createL2Panel(row);
-await panel.update({ type: "planned", questions: ["Question one?", "Question two?"] });
-await panel.update({ type: "answering", index: 0 });
-await panel.update({ type: "answered", index: 0, answer: "Answer [1]", sources: [{ marker: 1 }] });
-const research = row.children[0];
-const first = research.children[1].children[0];
-assert.equal(first.children[0].children[1].textContent, "Answered");
-assert.equal(first.children[1].textContent, "Answer [1]");
-assert.equal(first.children[1].sources[0].marker, 1);
-await panel.update({ type: "done" });
-assert.equal(research.open, false);
+  const row = new Element("div");
+  const panel = context.createL2Panel(row);
+  await panel.update({ type: "planned", questions: ["First topic", "Second topic", "Third topic"] });
+  const research = row.children[0];
+  const [first, second, third] = research.children[1].children;
+  await panel.update({ type: "retrieving", index: 0 });
+  assert.equal(first.children[1].textContent, "Searching…");
+  assert.equal(second.children[1].textContent, "Waiting");
+  await panel.update({ type: "retrieved", index: 0, chunk_count: 3 });
+  await panel.update({ type: "retrieved", index: 1, chunk_count: 0 });
+  panel.fail("Search interrupted");
+  assert.equal(first.children[1].textContent, "Matches found");
+  assert.equal(second.children[1].textContent, "No matches");
+  assert.equal(third.children[1].textContent, "Not completed");
+  await panel.update({ type: "synthesizing" });
+  assert.match(research.children[0].textContent, /Preparing final answer/);
+  await panel.update({ type: "done" });
+  assert.equal(research.open, false);
 }
 
 async function streamTest(events) {
@@ -71,6 +74,7 @@ async function streamTest(events) {
     { type: "done", answer: "Final café answer [1]", sources: [{ marker: 1 }] },
   ]);
   assert.equal(result.answer, "Final café answer [1]");
+  assert.equal(result.sources[0].marker, 1);
   assert.equal(received.length, 2);
   await assert.rejects(streamTest([{ type: "error", message: "Test failure" }]), /Test failure/);
   await assert.rejects(streamTest([{ type: "planning" }]), /ended before the final answer/);
