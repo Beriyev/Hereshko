@@ -18,6 +18,8 @@ let mapZoomTarget = 1;
 const elements = {
   form: document.getElementById("chatForm"),
   input: document.getElementById("chatInput"),
+  thinking: document.getElementById("chatThinking"),
+  thinkingLabel: document.getElementById("thinkingLabel"),
   modeButton: document.getElementById("modeButton"),
   modeLabel: document.getElementById("modeLabel"),
   notebookTitle: document.getElementById("notebookTitle"),
@@ -648,7 +650,6 @@ function createL2Panel(row) {
         panel.classList.remove("is-working");
         panel.open = false;
       }
-      scrollToLatest();
     },
     fail(message) {
       panel.classList.remove("is-working");
@@ -660,16 +661,171 @@ function createL2Panel(row) {
   };
 }
 
-async function requestL2(body, panel) {
-  const response = await fetch(`${apiBaseUrl}/chat/l2`, {
+function createL3Panel(row, followLatest) {
+  const panel = document.createElement("details");
+  panel.className = "l3-research";
+  panel.open = true;
+  const heading = document.createElement("summary");
+  heading.setAttribute("aria-live", "polite");
+  const content = document.createElement("div");
+  content.className = "l3-progress";
+  panel.append(heading, content);
+  row.prepend(panel);
+
+  const stages = document.createElement("ol");
+  stages.className = "l3-stages";
+  stages.setAttribute("aria-label", "Research stages");
+  const steps = ["Plan", "Search", "Assess", "Answer"].map((label) => {
+    const step = document.createElement("li");
+    step.textContent = label;
+    stages.appendChild(step);
+    return step;
+  });
+  const completedSteps = new Set();
+  content.appendChild(stages);
+
+  function setStage(index, message) {
+    if (heading.textContent !== message) {
+      const status = document.createElement("span");
+      status.className = "l3-status";
+      status.textContent = message;
+      heading.replaceChildren(status);
+    }
+    steps.forEach((step, position) => {
+      step.classList.toggle("is-complete", completedSteps.has(position));
+      if (position === index) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    });
+  }
+
+  function createSection(title) {
+    const section = document.createElement("section");
+    section.className = "l3-evidence";
+    section.hidden = true;
+    const label = document.createElement("strong");
+    label.textContent = title;
+    const list = document.createElement("ul");
+    section.append(label, list);
+    content.appendChild(section);
+    return (entries) => {
+      const previous = Array.from(list.children);
+      const placed = new Set();
+      let newItems = 0;
+      for (const [index, entry] of entries.entries()) {
+        let item = previous.find((candidate) => candidate.textContent === entry && !placed.has(candidate));
+        if (!item) {
+          item = document.createElement("li");
+          item.textContent = entry;
+          item.style.setProperty("--l3-delay", `${Math.min(newItems, 4) * 28}ms`);
+          newItems += 1;
+        }
+        placed.add(item);
+        const current = list.children[index];
+        if (item !== current) list.insertBefore(item, current || null);
+      }
+      for (const item of previous) {
+        if (!placed.has(item)) item.remove();
+      }
+      section.hidden = entries.length === 0;
+    };
+  }
+
+  const showQueries = createSection("Searches");
+  const showRequirements = createSection("Open requirements");
+  const showFacts = createSection("Facts");
+  let completedLayers = 0;
+  let answering = false;
+  setStage(0, "L3 · Planning");
+
+  return {
+    update(event) {
+      if (event.type === "graph_node") {
+        if (event.node === "planner") {
+          completedSteps.add(0);
+          setStage(0, "L3 · Plan ready");
+        } else if (event.node === "retrieve") {
+          completedSteps.add(1);
+          setStage(2, "L3 · Assessing evidence");
+        } else if (event.node === "assess") {
+          completedSteps.add(2);
+          setStage(2, "L3 · Evidence assessed");
+        }
+      } else if (event.type === "graph_state") {
+        const follow = followLatest?.();
+        completedLayers = event.hop_count;
+        if (event.current_queries.length) {
+          showQueries(event.current_queries);
+          setStage(1, `L3 · Searching layer ${completedLayers + 1}`);
+        }
+        showRequirements(event.requirements);
+        showFacts(event.facts.map((fact) => fact.fact_description));
+        follow?.();
+      }
+    },
+    startAnswer() {
+      if (answering) return;
+      answering = true;
+      setStage(3, "L3 · Writing answer");
+    },
+    finish() {
+      completedSteps.add(3);
+      const layers = completedLayers === 1 ? "layer" : "layers";
+      setStage(4, `L3 · Complete · ${completedLayers} ${layers}`);
+    },
+    fail(message) {
+      setStage(-1, `L3 · ${message}`);
+    },
+  };
+}
+
+function createReasoningPanel(bubble) {
+  const panel = document.createElement("details");
+  panel.className = "chat-reasoning is-thinking";
+  panel.hidden = true;
+  const summary = document.createElement("summary");
+  const label = document.createElement("span");
+  label.textContent = "Thinking";
+  summary.append(label);
+  const content = document.createElement("div");
+  content.className = "chat-reasoning-content";
+  panel.append(summary, content);
+  bubble.before(panel);
+
+  let text = "";
+  let renderTimer;
+  function render() {
+    clearTimeout(renderTimer);
+    renderTimer = undefined;
+    if (panel.open) renderFormattedText(content, text);
+  }
+  panel.addEventListener("toggle", render);
+
+  return {
+    append(delta) {
+      text += delta;
+      panel.hidden = !text.trim();
+      if (panel.open && renderTimer === undefined) renderTimer = setTimeout(render, 100);
+    },
+    finish(finalText, title = "Reasoning") {
+      if (finalText) text = finalText;
+      panel.hidden = !text.trim();
+      panel.classList.remove("is-thinking");
+      label.textContent = title;
+      render();
+    },
+  };
+}
+
+async function requestChatStream(body, panel, onDelta, onReasoningDelta) {
+  const response = await fetch(`${apiBaseUrl}/chat/${body.mode}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(`L2 request failed (${response.status})`);
+    throw new Error(`Request failed (${response.status})`);
   }
-  if (!response.body) throw new Error("L2 progress stream is unavailable.");
+  if (!response.body) throw new Error("Chat stream is unavailable.");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -678,8 +834,18 @@ async function requestL2(body, panel) {
     if (!line.trim()) return;
     const event = JSON.parse(line);
     if (event.type === "error") throw new Error(event.message);
-    await panel.update(event);
-    if (event.type === "done") payload = event;
+    if (event.type === "delta") {
+      panel?.startAnswer?.();
+      onDelta(event.text);
+      return;
+    }
+    if (event.type === "reasoning_delta") {
+      panel?.startAnswer?.();
+      if (typeof event.text === "string") onReasoningDelta?.(event.text);
+      return;
+    }
+    if (event.type === "done") payload = event.response;
+    await panel?.update(event);
   }
   try {
     while (true) {
@@ -691,11 +857,49 @@ async function requestL2(body, panel) {
       if (done) break;
     }
     await handleLine(buffer);
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
   } finally {
     reader.releaseLock();
   }
-  if (!payload) throw new Error("L2 stream ended before the final answer.");
+  if (!payload) throw new Error("Chat stream ended before the final answer.");
   return payload;
+}
+
+function createChatPreview(write) {
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let pending = [];
+  let charactersPerFrame = 0;
+  let revealing = null;
+
+  async function reveal() {
+    while (pending.length) {
+      write(pending.splice(0, charactersPerFrame).join(""));
+      await wait(16);
+    }
+    revealing = null;
+  }
+
+  return {
+    append(text) {
+      if (!text) return;
+      if (reducedMotion.matches) {
+        write(pending.join("") + text);
+        pending.length = 0;
+        return;
+      }
+      pending = pending.concat(Array.from(text));
+      charactersPerFrame = Math.max(2, Math.ceil(pending.length / 6));
+      if (!revealing) revealing = reveal();
+    },
+    finish() {
+      return revealing;
+    },
+    clear() {
+      pending.length = 0;
+    },
+  };
 }
 
 async function submitPrompt(prompt) {
@@ -704,39 +908,71 @@ async function submitPrompt(prompt) {
 
   isStreaming = true;
   elements.modeButton.disabled = true;
+  elements.thinking.disabled = true;
   elements.empty?.remove();
   createMessage("user", cleanPrompt);
   elements.input.value = "";
   autoResizeTextarea();
   scrollToLatest();
   const { row, bubble } = createMessage("assistant");
-  const research = chatMode === "l2" ? createL2Panel(row) : null;
+  function followL3Stream() {
+    if (chatMode !== "l3") return;
+    const scroll = elements.scroll;
+    if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 100) return;
+    return () => { scroll.scrollTop = scroll.scrollHeight; };
+  }
+  let research = null;
+  if (chatMode === "l2") research = createL2Panel(row);
+  if (chatMode === "l3") {
+    row.classList.add("chat-row-l3");
+    research = createL3Panel(row, followL3Stream);
+    bubble.hidden = true;
+  }
+  const thinking = elements.thinking.value;
+  const reasoning = thinking === "off" ? null : createReasoningPanel(bubble);
+  const preview = document.createTextNode("");
+  const reveal = createChatPreview((text) => {
+    const follow = followL3Stream();
+    if (!preview.parentNode) {
+      reasoning?.finish();
+      bubble.hidden = false;
+      bubble.classList.remove("typing-bubble");
+      bubble.classList.add("chat-answer-enter");
+      bubble.replaceChildren(preview);
+    }
+    preview.appendData(text);
+    follow?.();
+  });
   try {
     const body = {
       notebook_id: notebookId,
       query: cleanPrompt,
       session_id: sessionId,
       mode: chatMode,
+      thinking,
     };
-    const payload = research ? await requestL2(body, research) : await apiRequest("/chat/l1", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const payload = await requestChatStream(body, research, reveal.append, reasoning?.append);
+    reasoning?.finish(payload.reasoning);
+    await reveal.finish();
     const answer = payload.answer || "The notebook returned an empty answer.";
+    const follow = followL3Stream();
+    bubble.hidden = false;
     bubble.classList.remove("typing-bubble");
-    bubble.textContent = "";
-    await streamText(bubble, answer, true, payload.sources || [], payload.images || {});
     renderFormattedText(bubble, answer, payload.sources || [], payload.images || {});
+    research?.finish?.();
+    follow?.();
   } catch (error) {
+    reveal.clear();
+    reasoning?.finish(null, "Partial reasoning");
     research?.fail(error.message);
+    bubble.hidden = false;
     bubble.classList.remove("typing-bubble");
     bubble.textContent = `Chat request failed: ${error.message}`;
     showToast("Chat request failed");
   } finally {
-    scrollToLatest();
     isStreaming = false;
     elements.modeButton.disabled = false;
+    elements.thinking.disabled = false;
   }
 }
 
@@ -746,11 +982,21 @@ elements.form.addEventListener("submit", (event) => {
 });
 
 elements.modeButton.addEventListener("click", () => {
-  chatMode = chatMode === "l1" ? "l2" : "l1";
-  elements.modeButton.classList.toggle("active", chatMode === "l2");
-  elements.modeButton.setAttribute("aria-pressed", String(chatMode === "l2"));
+  const modes = ["l1", "l2", "l3"];
+  chatMode = modes[(modes.indexOf(chatMode) + 1) % modes.length];
+  elements.modeButton.classList.toggle("active", chatMode !== "l1");
+  elements.modeButton.setAttribute("aria-pressed", String(chatMode !== "l1"));
   elements.modeLabel.textContent = chatMode.toUpperCase();
   showToast(`${chatMode.toUpperCase()} mode enabled`);
+});
+
+elements.thinking.addEventListener("click", () => {
+  const levels = ["off", "low", "medium", "high"];
+  const labels = ["No Thinking", "Low", "Medium", "High"];
+  const next = (levels.indexOf(elements.thinking.value) + 1) % levels.length;
+  elements.thinking.value = levels[next];
+  elements.thinkingLabel.textContent = labels[next];
+  elements.thinking.setAttribute("aria-label", `Thinking level: ${labels[next]}. Click to change.`);
 });
 
 elements.input.addEventListener("input", autoResizeTextarea);

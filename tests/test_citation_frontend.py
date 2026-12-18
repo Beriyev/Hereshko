@@ -1,6 +1,7 @@
 """Browser checks for inline citations and source previews with fixture data."""
 
 import asyncio
+import json
 from base64 import b64decode
 from pathlib import Path
 from urllib.parse import urlparse
@@ -39,10 +40,15 @@ async def main():
                         f"|image|{'b' * 32}:{BLOCK_ID}|/image|"
                         f"|image|{SOURCE_ID}:550e8400-e29b-41d4-a716-446655440001|/image|"
                     )
-                    await route.fulfill(json={"answer": answer, "images": {BLOCK_ID: SOURCE_ID}, "sources": [
+                    response = {"answer": answer, "images": {BLOCK_ID: SOURCE_ID}, "sources": [
                         {"marker": 1, "source_name": "Paper", "source_type": "pdf", "locations": [{"page_number": 3}, {"page_number": 4}], "content": "Paper excerpt"},
                         {"marker": 2, "source_name": "Video", "source_type": "youtube", "timestamp_seconds": 0, "source_url": "https://example.com/watch", "content": "Video excerpt"},
-                    ]})
+                    ]}
+                    await route.fulfill(content_type="application/x-ndjson", body="\n".join([
+                        json.dumps({"type": "delta", "text": answer}),
+                        json.dumps({"type": "done", "response": response}),
+                        "",
+                    ]))
                 elif url.path == DESCRIPTION_PATH:
                     if description_available:
                         await route.fulfill(json={"description": "A diagram with two labeled branches.", "image": IMAGE_PATH})
@@ -62,8 +68,34 @@ async def main():
 
         await page.route("**/*", respond)
         await page.goto("http://citations.test/index.html?notebook_id=test")
+        await page.emulate_media(reduced_motion="no-preference")
+        await page.evaluate("""() => {
+            const fetchResponse = window.fetch.bind(window);
+            window.fetch = async (url, options) => {
+                const response = await fetchResponse(url, options);
+                if (!url.endsWith("/chat/l1")) return response;
+                const [delta, done] = (await response.text()).trimEnd().split("\\n");
+                const encoder = new TextEncoder();
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(encoder.encode(delta + "\\n"));
+                        window.finishChatFixture = () => {
+                            controller.enqueue(encoder.encode(done + "\\n"));
+                            controller.close();
+                        };
+                    },
+                }));
+            };
+        }""")
         await page.locator("#chatInput").fill("Question")
         await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
+        bubble = page.locator(".chat-row.assistant .message-bubble")
+        await expect(bubble).to_contain_text("A fact ||[1]||")
+        await expect(bubble).to_have_css("animation-name", "fadeUp")
+        await expect(bubble.locator(".citation-marker")).to_have_count(0)
+        await page.emulate_media(reduced_motion="reduce")
+        await expect(bubble).to_have_css("animation-name", "none")
+        await page.evaluate("window.finishChatFixture()")
         images = page.locator(".chat-row.assistant .chat-source-image")
         await expect(images).to_have_count(1)
         await expect(images).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")

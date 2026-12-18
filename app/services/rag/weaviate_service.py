@@ -1,3 +1,5 @@
+import asyncio
+
 import weaviate
 from weaviate.classes.init import AdditionalConfig, Timeout 
 from weaviate.classes.query import Filter, Sort
@@ -148,15 +150,65 @@ class WeaviateService:
                 f"Failed to delete notebook chunks from Weaviate: {e}"
             ) from e
 
-    def retrieve_chunks(self, query: str, embeddings: list[float], notebook_id: str, limit: int = 25) -> list[ChildChunk]:
+    async def retrieve_l1_chunks(
+        self, query: str, notebook_id: str, seen_parent_ids: list[str] | None = None,
+        parent_limit: int = 3,
+    ) -> list[ChildChunk]: #copy pasted from l1
+        from app.services.rag.embeddings import embed_query
+        from app.services.rag.reranker import rerank_chunks
+
+        weaviate_service = self
+        embedded_query = await embed_query(query)
+
+        retrieved_chunks = await asyncio.to_thread(
+            weaviate_service.retrieve_chunks,
+            query=query,
+            embeddings=embedded_query,
+            notebook_id=notebook_id,
+            limit=30,
+            seen_parent_ids=seen_parent_ids,
+        )
+        if not retrieved_chunks:
+            return []
+
+        condensed_children = []
+
+        parent_count_map = {}
+
+        for chunk in retrieved_chunks:
+            count = parent_count_map.get(chunk.parent_id,0)
+            if count < 3:
+                condensed_children.append(chunk)
+                parent_count_map[chunk.parent_id] = count+1
+
+        reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
+
+        children = await asyncio.to_thread(
+            weaviate_service.get_ordered_children, reranked_children,
+            notebook_id=notebook_id, limit=parent_limit,
+        )
+
+        return children
+
+    def retrieve_chunks(
+        self,
+        query: str,
+        embeddings: list[float],
+        notebook_id: str,
+        limit: int = 25,
+        seen_parent_ids: list[str] | None = None,
+    ) -> list[ChildChunk]:
         child_collection = self.client.collections.get("ChildChunks")
+        filters = Filter.by_property("notebook_id").equal(notebook_id)
+        for parent_id in seen_parent_ids or []:
+            filters &= Filter.by_property("parent_id").not_equal(parent_id)
         try:
             response_chunks = child_collection.query.hybrid(
                 query=query,
                 alpha=0.6,
                 vector=embeddings,
                 limit=limit,
-                filters=Filter.by_property("notebook_id").equal(notebook_id)
+                filters=filters
             )
         except Exception as e:
             raise RetrievalError(
@@ -164,9 +216,10 @@ class WeaviateService:
             ) from e
         child_chunk_list = []
         for chunk in response_chunks.objects:
+            parent_id = cast(str, chunk.properties["parent_id"])
             child_chunk = ChildChunk(
                 child_id=cast(str, chunk.properties["child_id"]),
-                parent_id=cast(str, chunk.properties["parent_id"]),
+                parent_id=parent_id,
                 order=cast(int | None, chunk.properties.get("order")),
                 locations=json.loads(cast(str, chunk.properties.get("locations") or "[]")),
                 document_id=cast(str, chunk.properties["document_id"]),
@@ -180,7 +233,6 @@ class WeaviateService:
         return child_chunk_list
 
     def get_parents(self, children_list: list[ChildChunk], limit: int = 5) -> list[ParentChunk]:
-        parent_collection = self.client.collections.get("ParentChunks")
         parents_id_set: set[str] = set()
         parent_ids: list[str] = []
 
@@ -195,9 +247,13 @@ class WeaviateService:
             if len(parent_ids) == limit:
                 break
 
+        return self.get_parents_by_ids(parent_ids)
+
+    def get_parents_by_ids(self, parent_ids: list[str]) -> list[ParentChunk]:
         if not parent_ids:
             return []
 
+        parent_collection = self.client.collections.get("ParentChunks")
         try:
             response = parent_collection.query.fetch_objects_by_ids(parent_ids, limit=len(parent_ids))
         except Exception as error:

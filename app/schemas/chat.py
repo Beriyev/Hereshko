@@ -7,7 +7,8 @@ class ChatRequest(BaseModel):
     notebook_id: str
     query: str
     session_id: str | None = None
-    mode: Literal["l1", "l2"] = "l1"
+    mode: Literal["l1", "l2", "l3"] = "l1"
+    thinking: Literal["off","low","medium","high"] | None = "off"
 
 class Citation(BaseModel):
     marker: int
@@ -24,8 +25,9 @@ class Citation(BaseModel):
 
 class ChatResponse(BaseModel):
     answer: str
+    reasoning: str | None = None
     sources: list[Citation]
     images: dict[str, str] = Field(default_factory=dict)
 
 class QueryList(BaseModel):
-    queries: list[str]
+    queries: list[str] = Field(description="Self-contained search queries for the next retrieval batch.")

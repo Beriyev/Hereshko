@@ -47,36 +47,84 @@ async function panelTest() {
   assert.equal(research.open, false);
 }
 
-async function streamTest(events) {
+async function streamTest(mode, events) {
   const bytes = new TextEncoder().encode(events.map((event) => JSON.stringify(event)).join("\n") + "\n");
   let offset = 0;
-  context.fetch = async () => ({
-    ok: true,
-    body: { getReader: () => ({
-      async read() {
-        if (offset >= bytes.length) return { done: true };
-        const value = bytes.slice(offset, offset + 7);
-        offset += 7;
-        return { value, done: false };
-      },
-      releaseLock() {},
-    }) },
-  });
   const received = [];
-  const result = await context.requestL2({ mode: "l2" }, { update: (event) => received.push(event) });
-  return { result, received };
+  const deltas = [];
+  const reasoning = [];
+  context.fetch = async (url) => {
+    assert.equal(url, `http://test/chat/${mode}`);
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (offset === bytes.length) controller.close();
+        else controller.enqueue(bytes.slice(offset, ++offset));
+      },
+    }));
+  };
+  const panel = mode === "l2" ? { update: (event) => received.push(event.type) } : null;
+  const result = await context.requestChatStream({ mode }, panel, (text) => {
+    assert.ok(!received.includes("done"), "Text should arrive before the final event");
+    deltas.push(text);
+  }, (text) => {
+    assert.deepEqual(deltas, [], "Thinking should be delivered before the answer in this stream");
+    reasoning.push(text);
+  });
+  return { result, received, deltas, reasoning };
+}
+
+async function previewTest() {
+  const frames = [];
+  const writes = [];
+  const motion = { matches: false };
+  context.window = { matchMedia: () => motion };
+  context.wait = () => new Promise((resolve) => frames.push(resolve));
+  const preview = context.createChatPreview((text) => writes.push(text));
+  const text = "😊 café arrives in one chunk.";
+  preview.append(text);
+  assert.ok(writes[0].startsWith("😊"));
+  assert.ok(writes[0].length < text.length, "A large chunk should begin appearing immediately");
+  const finished = preview.finish();
+  while (frames.length) {
+    frames.shift()();
+    await new Promise(setImmediate);
+  }
+  await finished;
+  assert.ok(writes.length > 1 && writes.length <= 6);
+  assert.equal(writes.join(""), text);
+
+  preview.append("More text that should be cleared.");
+  const partial = writes.join("");
+  preview.clear();
+  frames.shift()();
+  await preview.finish();
+  assert.equal(writes.join(""), partial);
+
+  motion.matches = true;
+  preview.append(text);
+  assert.equal(writes.at(-1), text);
+  assert.equal(frames.length, 0);
 }
 
 (async () => {
   await panelTest();
-  const { result, received } = await streamTest([
-    { type: "planned", questions: ["Unicode café?"] },
-    { type: "done", answer: "Final café answer [1]", sources: [{ marker: 1 }] },
-  ]);
-  assert.equal(result.answer, "Final café answer [1]");
-  assert.equal(result.sources[0].marker, 1);
-  assert.equal(received.length, 2);
-  await assert.rejects(streamTest([{ type: "error", message: "Test failure" }]), /Test failure/);
-  await assert.rejects(streamTest([{ type: "planning" }]), /ended before the final answer/);
-  console.log("L2 panel, citations, fragmented UTF-8 stream, and error handling passed");
+  await previewTest();
+  const final = { answer: "Final café answer [1]", sources: [{ marker: 1 }], images: {} };
+  for (const mode of ["l1", "l2"]) {
+    const { result, received, deltas, reasoning } = await streamTest(mode, [
+      { type: "reasoning_delta", text: "$x" },
+      { type: "reasoning_delta", text: "^2$" },
+      ...(mode === "l2" ? [{ type: "planned", questions: ["Unicode café?"] }] : []),
+      { type: "delta", text: "café " },
+      { type: "delta", text: "answer" },
+      { type: "done", response: final },
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), final);
+    assert.deepEqual(reasoning, ["$x", "^2$"]);
+    assert.deepEqual(deltas, ["café ", "answer"]);
+    assert.deepEqual(received, mode === "l2" ? ["planned", "done"] : []);
+    await assert.rejects(streamTest(mode, [{ type: "error", message: "Test failure" }]), /Test failure/);
+    await assert.rejects(streamTest(mode, [{ type: "planning" }]), /ended before the final answer/);
+  }
+  console.log("L1 and L2 streaming, fragmented UTF-8, final responses, progress, and errors passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

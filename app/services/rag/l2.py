@@ -2,10 +2,9 @@ import asyncio
 
 from app.clients.openrouter_client import async_openrouter_client
 from app.config import settings
-from app.schemas.chat import ChatRequest, ChatResponse, QueryList
-from app.services.rag.embeddings import embed_queries
+from app.core.exceptions import RetrievalError
+from app.schemas.chat import ChatRequest, QueryList
 from app.services.rag.llm import answer_l1
-from app.services.rag.reranker import rerank_chunks
 from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
 from app.storage.database import list_sources
@@ -14,7 +13,7 @@ from app.storage.persistence import load_summaries
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import ValidationError
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 
@@ -105,11 +104,12 @@ async def decompose(session_id: str | None, request: ChatRequest) -> QueryList:
     except ValidationError:
         return QueryList(queries=[resolved_query])
 
-    queries = list(dict.fromkeys(query.strip() for query in result.queries if query.strip()))[:6]
-    return QueryList(queries=queries or [resolved_query])
+    if len(result.queries) > 6:
+        result.queries = result.queries[:6]
+    return result if result.queries else QueryList(queries=[resolved_query])
 
 
-async def l2(session_id: str | None, request: ChatRequest, weaviate_service: WeaviateService) -> AsyncIterator[dict[str,Any]]:
+async def l2(session_id: str | None, request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGenerator[dict[str,Any],None]:
     yield {"type": "planning"}
     resolved_query = request.query
     if session_id:
@@ -118,35 +118,33 @@ async def l2(session_id: str | None, request: ChatRequest, weaviate_service: Wea
     decomposed_queries = await decompose(session_id=session_id,request=resolved_request)
     yield {"type": "planned", "questions" : decomposed_queries.queries}
 
-    embedded_queries = await embed_queries(decomposed_queries.queries)
+    answer_chunks = []
+    seen_child_ids = set()
 
-    chunk_list = []
-
-    for index, (embedding, query) in enumerate(zip(embedded_queries,decomposed_queries.queries),start=0):
+    for index, query in enumerate(decomposed_queries.queries):
         yield {"type": "retrieving", "index": index}
-        retrieved_chunks = await asyncio.to_thread(
-            weaviate_service.retrieve_chunks,
-            query=query,
-            embeddings=embedding,
-            notebook_id=request.notebook_id,
-            limit=25
-        )
-        chunk_list.extend(retrieved_chunks)
+        try:
+            retrieved_chunks = await weaviate_service.retrieve_l1_chunks(query=query, notebook_id=request.notebook_id)
+        except RetrievalError as error:
+            if str(error) != "No chunks being passed to the reranker.":
+                raise
+            retrieved_chunks = []
+
+        for chunk in retrieved_chunks:
+            if chunk.child_id in seen_child_ids:
+                continue
+            seen_child_ids.add(chunk.child_id)
+            answer_chunks.append(chunk)
         yield {"type": "retrieved", "index": index, "chunk_count": len(retrieved_chunks)}
 
     yield {"type": "synthesizing"}
 
-    seen_chunk_ids = set()
-    deduplicated_chunks = []
-
-    for chunk in chunk_list:
-        if chunk.child_id in seen_chunk_ids:
-            continue
-        seen_chunk_ids.add(chunk.child_id)
-        deduplicated_chunks.append(chunk)
-
     query = resolved_query + "\n\nInformation needed:\n" + "\n".join(decomposed_queries.queries)
 
-    answer = await answer_l1(notebook_id=request.notebook_id,session_id=session_id,query=query,chunks=deduplicated_chunks)
+    stream = answer_l1(notebook_id=request.notebook_id,session_id=session_id,query=query,chunks=answer_chunks,thinking=request.thinking if request.thinking else "off")
 
-    yield {"type": "done",**answer.model_dump(mode="json")}
+    try:
+        async for event in stream:
+            yield event
+    finally:
+        await stream.aclose()

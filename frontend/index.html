@@ -157,11 +157,14 @@
 
           <div class="composer-wrap">
             <form class="composer" id="chatForm">
-              <button type="button" class="mode-button composer-mode" id="modeButton" aria-pressed="false" title="Switch between L1 and L2">
+              <button type="button" class="mode-button composer-mode" id="modeButton" aria-pressed="false" title="Switch between L1, L2, and L3">
                 <i></i><span id="modeLabel">L1</span>
               </button>
               <textarea id="chatInput" rows="1" placeholder="Ask your notebook anything…"></textarea>
               <div class="composer-actions">
+                <button type="button" class="composer-thinking" id="chatThinking" value="off" aria-label="Thinking level: No Thinking. Click to change." title="Change thinking level">
+                  <span id="thinkingLabel">No Thinking</span>
+                </button>
                 <button type="submit" class="send-button" aria-label="Send message">
                   <svg viewBox="0 0 24 24"><path d="M12 19V5m0 0L6.5 10.5M12 5l5.5 5.5" /></svg>
                 </button>

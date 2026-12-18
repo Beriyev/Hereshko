@@ -8,9 +8,9 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_whisper_model: str = "whisper-large-v3-turbo"
     openrouter_api_key: SecretStr = SecretStr("")
-    openrouter_chat_model: str = "deepseek/deepseek-v4.1-flash-1017:nitro"
-    openrouter_study_model: str = "deepseek/deepseek-v4.1-flash-1017"
-    openrouter_summarizer_model: str = "deepseek/deepseek-v4.1-flash-1017"
+    openrouter_chat_model: str = "deepseek/deepseek-v4.1-flash-1214:nitro"
+    openrouter_study_model: str = "deepseek/deepseek-v4.1-flash-1214"
+    openrouter_summarizer_model: str = "deepseek/deepseek-v4.1-flash-1214"
     openrouter_vlm_model: str = "minimax/minimax-m3.1-flash"
     openrouter_summarizer_thinking: bool = False
 

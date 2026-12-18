@@ -7,13 +7,16 @@ from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 from app.config import settings
-from app.core.chunking import ChildChunk
+from app.core.chunking import ChildChunk, ParentChunk
 from app.core.exceptions import ChatError
 from app.core.notebook import GeneratedOverview
 from app.schemas.chat import ChatResponse, Citation
 from app.services.rag.chunker import tokenizer
 from app.services.rag.memory import check_summaries, check_window
 from app.storage.database import get_chat_summaries, get_window, save_exchange
+
+from collections.abc import AsyncGenerator
+from typing import Any
 
 
 logger = logging.getLogger(__name__)
@@ -88,7 +91,8 @@ Grounding and citations:
 - If the chunks do not contain enough information, say what is missing. Do not
   fill gaps with guesses or present an inference as a source statement.
 - If sources disagree, describe the disagreement and cite both sides.
-- When a source includes a relevant figure marker such as |image|<source_id>:<block_id>|/image|, prioritize including the figure. Copy its complete marker exactly near the supported explanation and cite the source. Never invent or alter an image ID.
+- Omit images in mathematical queries, including calculations, derivations, and proofs. For other queries, include a source figure only when it directly helps answer the question. Omit decorative, unrelated, or redundant images.
+- When including a source figure, copy its complete marker, such as |image|<source_id>:<block_id>|/image|, exactly near the supported explanation and cite the source. Never invent or alter an image ID.
 
 Formatting:
 - Use Markdown. Highlight important terms and conclusions with **bold**,
@@ -125,8 +129,10 @@ async def answer_l1(
     notebook_id: str,
     session_id: str | None,
     query: str,
-    chunks: list[ChildChunk],
-) -> ChatResponse:
+    chunks: list[ChildChunk] | list[ParentChunk],
+    thinking: str,
+    unresolved_requirements: list[str] | None = None,
+) -> AsyncGenerator[dict[str,Any], None]:
     numbered_chunks = {}
     chunk_texts = []
     for number, chunk in enumerate(chunks, start=1):
@@ -134,6 +140,17 @@ async def answer_l1(
         chunk_texts.append(f"Source {number}: {chunk.source_name}\n{chunk.content}")
 
     image_map = {}
+
+    effort = None
+
+    if thinking == "low":
+        effort = "low"
+    elif thinking == "medium":
+        effort = "medium"
+    elif thinking == "high":
+        effort = "high"
+    else:
+        effort = "None"
 
     for chunk in chunks:
         mapped_pairs = re.findall(r"\|image\|([0-9a-f]{32}):([0-9a-f-]{36})\|/image\|",chunk.content)
@@ -153,21 +170,78 @@ async def answer_l1(
 
     memory_text = "\n\n".join(memory) or "No previous conversation."
     sources_text = "\n\n".join(chunk_texts) or "No source chunks were retrieved."
-    completion = await client.chat.completions.create(
-        model=settings.openrouter_chat_model,
-        extra_body={"reasoning": {"enabled": False}},
-        messages=[
-            {"role": "system", "content": ANSWER_PROMPT},
-            {
-                "role": "user",
-                "content": f"Conversation history:\n{memory_text}\n\nQuestion:\n{query}\n\nSource chunks:\n{sources_text}",
-            },
-        ],
-    )
+    prompt = f"Conversation history:\n{memory_text}\n\nQuestion:\n{query}\n\nSource chunks:\n{sources_text}"
+    if unresolved_requirements:
+        prompt += "\n\nEvidence still needed:\n" + "\n".join(unresolved_requirements)
 
-    if not completion.choices or not completion.choices[0].message.content:
+    if effort == "None":
+        stream = await client.chat.completions.create(
+                model=settings.openrouter_chat_model,
+                extra_body={"reasoning": {"enabled": False}},
+                messages=[
+                    {"role": "system", "content": ANSWER_PROMPT},
+                    {
+                        "role": "user",
+                        "content": prompt,
+                    },
+                ],
+                stream=True
+            )
+    else:
+        stream = await client.chat.completions.create(
+            model=settings.openrouter_chat_model,
+            extra_body={"reasoning": {"effort" : effort}},
+            messages=[
+                {"role": "system", "content": ANSWER_PROMPT},
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
+            ],
+            stream=True
+        )
+
+    answer_parts : list[str] = []
+    finish_reason = None
+    reasoning_parts: list[str] = []
+
+    try:
+        async for chunk in stream:
+
+
+            if not chunk.choices:
+                continue
+
+            if chunk.choices[0].finish_reason is not None:
+                finish_reason = chunk.choices[0].finish_reason
+
+            delta = chunk.choices[0].delta
+
+            reasoning_part = getattr(delta,"reasoning",None)
+
+            if reasoning_part:
+                reasoning_parts.append(reasoning_part)
+                yield {"type" : "reasoning_delta", "text" : reasoning_part}
+
+            text = chunk.choices[0].delta.content
+
+            if not text:
+                continue
+
+            answer_parts.append(text)
+
+            yield {"type" : "delta", "text" : text}
+    finally:
+        await stream.close()
+
+    if finish_reason != "stop":
+        raise ValueError(f"Answer generation did not finish normally: {finish_reason}")
+
+    answer = "".join(answer_parts)
+    if not answer:
         raise ValueError("The model returned an empty answer.")
-    answer = completion.choices[0].message.content
+
+    reasoning = "".join(reasoning_parts)
 
     for pair in re.findall(r"\|image\|([0-9a-f]{32}):([0-9a-f-]{36})\|/image\|",answer):
         block = pair[1]
@@ -184,9 +258,10 @@ async def answer_l1(
             continue
         seen_numbers.add(number)
         chunk = numbered_chunks[number]
+        chunk_id = chunk.parent_id if isinstance(chunk, ParentChunk) else chunk.child_id
         citations.append(Citation(
             marker=number,
-            chunk_id=chunk.child_id,
+            chunk_id=chunk_id,
             content=chunk.content,
             source_type=chunk.source_type.value,
             source_name=chunk.source_name,
@@ -194,7 +269,7 @@ async def answer_l1(
             source_url=chunk.source_identifier if chunk.source_type.value == "website" else None,
         ))
 
-    response = ChatResponse(answer=answer, sources=citations, images=image_map)
+    response = ChatResponse(answer=answer, sources=citations, images=image_map,reasoning=reasoning)
     if session_id:
         await asyncio.to_thread(save_exchange, notebook_id, session_id, query, answer)
         try:
@@ -203,4 +278,4 @@ async def answer_l1(
         except Exception:
             logger.exception("Memory compression failed")
 
-    return response
+    yield {"type" : "done", "response" : response.model_dump(mode="json")}

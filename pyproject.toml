@@ -47,6 +47,7 @@ dependencies = [
     "youtube-transcript-api>=1.2.4",
     "yt-dlp[default]>=2025.7.21",
     "docling>=2.154.0",
+    "langgraph>=1.2.10",
 ]
 
 [[tool.uv.index]]

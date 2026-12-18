@@ -1,17 +1,22 @@
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from openai import APIError
 
 from app.clients.weaviate_client import get_weaviate_service
-from app.core.exceptions import RetrievalError
+from app.core.exceptions import ChatError, RetrievalError
 from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.l3_state import LayerState
 from app.services.rag.l1 import l1
+from app.services.rag.l3 import build_graph, finalize
+from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
 from app.storage.persistence import document_directory
+from app.storage.persistence import load_summaries
 
 from uuid import UUID
-from app.services.rag.l2 import l2
+from app.services.rag.l2 import l2, load_notebook_summaries
 from fastapi.responses import StreamingResponse
 
 import json
@@ -37,23 +42,30 @@ def image_description(document_id: UUID, block_id: UUID) -> dict:
 async def chat_l1(
     request: ChatRequest,
     weaviate_service: WeaviateService = Depends(get_weaviate_service),
-) -> ChatResponse:
+) -> StreamingResponse:
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="The question cannot be empty.")
 
-    try:
-        return await l1(request=request, weaviate_service=weaviate_service)
-    except HTTPException:
-        raise
-    except RetrievalError as error:
-        logger.exception("L1 retrieval failed")
-        raise HTTPException(status_code=503, detail="Retrieval failed. Please try again.") from error
-    except APIError as error:
-        logger.exception("L1 answer generation failed")
-        raise HTTPException(status_code=502, detail="Answer generation failed. Please try again.") from error
-    except Exception as error:
-        logger.exception("L1 request failed")
-        raise HTTPException(status_code=500, detail="The question could not be answered.") from error
+    async def event_stream():
+        stream = l1(request=request,weaviate_service=weaviate_service)
+        try:
+            async for event in stream:
+                yield json.dumps(event) + '\n'
+        except Exception:
+            yield json.dumps(
+                {
+                    "type" : "error",
+                    "message" : "The question could not be answered."
+                }
+            ) + '\n'
+        finally:
+            await stream.aclose()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson"
+    )
+    
 
 @router.post("/chat/l2", response_model=ChatResponse)
 async def chat_l2(
@@ -64,12 +76,9 @@ async def chat_l2(
         raise HTTPException(status_code=400, detail="The question cannot be empty.")
 
     async def event_stream():
+        stream = l2(session_id=request.session_id, request=request, weaviate_service=weaviate_service)
         try:
-            async for event in l2(
-                session_id=request.session_id,
-                request=request,
-                weaviate_service=weaviate_service
-            ):
+            async for event in stream:
                 yield json.dumps(event) + "\n"
         except Exception:
             yield json.dumps(
@@ -78,9 +87,68 @@ async def chat_l2(
                     "message" : "The question could not be answered."
                 }
             ) + "\n"
+        finally:
+            await stream.aclose()
     return StreamingResponse(
         event_stream(),
         media_type="application/x-ndjson"
     )
 
+@router.post("/chat/l3",response_model=ChatResponse)
+async def chat_l3(
+    request: ChatRequest,
+    weaviate_service: WeaviateService = Depends(get_weaviate_service)
+):
+    if not request.query.strip():
+        raise HTTPException(status_code=400, detail="The question cannot be empty.") 
+
+    query = request.query
+    if request.session_id:
+        query = await resolve(request.notebook_id, request.session_id, query)
+
+    state = LayerState(
+        query=query,
+        structured_summary=await asyncio.to_thread(load_notebook_summaries, request.notebook_id),
+        notebook_id=request.notebook_id,
+        session_id=request.session_id,
+    )
+
+    graph = build_graph(weaviate_service=weaviate_service)
+
+    async def graph_events():
+        final_state = state
+        async for mode,data in graph.astream(state,stream_mode=["updates","values"]):
+            if mode=="updates":
+                for node in data:
+                    yield json.dumps({"type":"graph_node","node":node}) + "\n"
+            elif mode=="values":
+                final_state = LayerState.model_validate(data)
+                snapshot = final_state.model_dump(
+                    mode="json",
+                    include={"hop_count", "current_queries", "requirements", "facts"}
+                )
+                yield json.dumps({"type":"graph_state",**snapshot}) + "\n"
+
+        stream = finalize(state=final_state,weaviate_service=weaviate_service,thinking=request.thinking or "off")
+
+        try:
+            async for event in stream:
+                yield json.dumps(event) + "\n"
+        finally:
+            await stream.aclose()
+
+    async def event_stream():
+        stream = graph_events()
+        try:
+            async for event in stream:
+                yield event
+        except ChatError as error:
+            yield json.dumps({"type": "error", "message": str(error)}) + "\n"
+        except Exception:
+            logger.exception("L3 chat failed")
+            yield json.dumps({"type": "error", "message": "The question could not be answered."}) + "\n"
+        finally:
+            await stream.aclose()
+
+    return StreamingResponse(event_stream(),media_type="application/x-ndjson")
 

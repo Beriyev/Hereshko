@@ -163,9 +163,9 @@ Override these defaults in `.env` and restart the backend. The reranker is set i
 
 | Purpose | Setting | Default |
 | --- | --- | --- |
-| Chat answers, query resolution, and L2 decomposition | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1017:nitro` |
-| Source summaries, formulae, maps, and tests | `OPENROUTER_STUDY_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
-| Notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
+| Chat answers, query resolution, and L2 decomposition | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
+| Source summaries, formulae, maps, and tests | `OPENROUTER_STUDY_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
+| Notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | Figure descriptions | `OPENROUTER_VLM_MODEL` | `minimax/minimax-m3.1-flash` |
 | Embeddings | `EMBED_MODEL`, `EMBED_DIMENSIONS` | `qwen/qwen3-embedding-8b`, 1,024 dimensions |
 | Reranking | Set in code | `cohere/rerank-5-fast` |
