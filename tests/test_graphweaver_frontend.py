@@ -96,6 +96,7 @@ async def main():
             elif url.path.endswith("/upload"):
                 payload = {"source_id": "test-upload"}
             elif url.path.endswith("/extract"):
+                assert url.query == "ocr_enabled=true"
                 await finish_extraction.wait()
                 payload = {}
             elif url.path.endswith("/summary"):
@@ -107,13 +108,17 @@ async def main():
         await page.route("**/*", respond)
         await page.goto("http://graphweaver.test/index.html?notebook_id=nb-test")
         await expect(page.locator("#mindMapSource option")).to_have_count(2)
+        ocr = page.get_by_role("radiogroup", name="OCR")
+        await expect(ocr.get_by_role("radio", name="No")).to_be_checked()
+        await ocr.get_by_text("Yes", exact=True).click()
+        await expect(ocr.get_by_role("radio", name="Yes")).to_be_checked()
         await page.locator("#fileInput").set_input_files({
             "name": "chapters.txt", "mimeType": "text/plain", "buffer": b"Sample chapter",
         })
         await expect(page.get_by_text("Extracting and indexing", exact=True)).to_be_visible()
         finish_extraction.set()
         await expect(page.get_by_text("1 of 1 sources indexed")).to_be_visible()
-        await page.locator("#chapterSummariesButton").click()
+        await page.get_by_role("button", name="Deep Summary", exact=True).click()
         await expect(page.locator("#chapterSummaryHeading")).to_have_text("Evaporation")
         await expect(page.locator("#chapterSummaryLocations")).to_have_text("Tokens 0–20")
         await page.locator("#chapterSummaryTree").get_by_role("button", name="Precipitation").click()

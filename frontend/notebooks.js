@@ -1,7 +1,7 @@
 function streamNotebookIntro() {
   let delay = 650;
   document.querySelectorAll(".library-intro [data-stream]").forEach((element) => {
-    const walker = document.createTreeWalker(element, 4); // Text nodes only.
+    const walker = document.createTreeWalker(element, 4);
     const textNodes = [];
     while (walker.nextNode()) textNodes.push(walker.currentNode);
     textNodes.forEach((node) => {
@@ -38,6 +38,7 @@ const library = {
 let notebooks = [];
 let editingId = null;
 let isLeaving = false;
+const deletingNotebooks = new Set();
 
 async function libraryRequest(path, options = {}) {
   const response = await fetch(`${libraryApi}${path}`, options);
@@ -71,6 +72,26 @@ function openNotebookDialog(notebook = null) {
   library.dialog.showModal();
   library.title.focus();
   library.title.select();
+}
+
+async function deleteNotebook(notebook) {
+  const id = notebook.notebook_id;
+  if (deletingNotebooks.has(id)) return;
+  if (!window.confirm(`Permanently delete “${notebook.title}”, its source files, and chat history?`)) return;
+
+  deletingNotebooks.add(id);
+  renderNotebooks();
+  try {
+    await libraryRequest(`/notebooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+    notebooks = notebooks.filter((item) => item.notebook_id !== id);
+    library.status.textContent = `Deleted ${notebook.title}.`;
+  } catch (error) {
+    library.status.textContent = `Could not delete ${notebook.title}. ${error.message}`;
+  } finally {
+    deletingNotebooks.delete(id);
+    library.status.hidden = false;
+    renderNotebooks();
+  }
 }
 
 function renderNotebooks() {
@@ -122,7 +143,15 @@ function renderNotebooks() {
     rename.title = "Rename notebook";
     rename.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5.5 4 4M5 19l3.6-.7L19 7.9a1.4 1.4 0 0 0 0-2l-.9-.9a1.4 1.4 0 0 0-2 0L5.7 15.4 5 19Z" /></svg>';
     rename.addEventListener("click", () => openNotebookDialog(notebook));
-    card.append(link, rename);
+    const remove = document.createElement("button");
+    remove.className = "notebook-delete";
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete ${notebook.title}`);
+    remove.title = "Delete notebook";
+    remove.disabled = deletingNotebooks.has(notebook.notebook_id);
+    remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5" /></svg>';
+    remove.addEventListener("click", () => deleteNotebook(notebook));
+    card.append(link, rename, remove);
     library.grid.appendChild(card);
   });
 }

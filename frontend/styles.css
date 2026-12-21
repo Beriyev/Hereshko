@@ -1377,11 +1377,58 @@ svg {
 .ocr-setting {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin: 0.75rem 0;
+  gap: 7px;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 11px;
+}
+
+.ocr-options {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ocr-options label {
+  position: relative;
   cursor: pointer;
+}
+
+.ocr-options input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ocr-options span {
+  display: block;
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+
+.ocr-options input:checked + span {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.ocr-options input:focus-visible + span {
+  outline: 1px solid var(--accent);
+}
+
+.source-upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0.75rem 0;
+}
+
+.deep-summary-button {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
 }
 
 .chat-source-image-button {

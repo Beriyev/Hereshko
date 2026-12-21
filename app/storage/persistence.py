@@ -32,6 +32,10 @@ def load_document(document_id: str) -> Document:
     path = Path(directory / "document.json")
     return Document.model_validate_json(path.read_text(encoding="utf-8"))
 
+def persist_image_description(directory: Path, block_id: str, description: str) -> None:
+    path = directory / f"{block_id}_description.txt"
+    path.write_text(description, encoding="utf-8")
+
 def load_chapter_summaries(document_id: str) -> str:
     directory = document_directory(document_id=document_id)
     path = directory / "chapter_summaries.txt"

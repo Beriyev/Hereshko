@@ -40,6 +40,7 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   nodes.notebookSort.value = "recent";
   const body = new Element();
   const calls = [], navigation = [], timers = [], windowHandlers = {};
+  let confirmed = false;
   let respond = () => ({ ok: !initialError, status: initialError ? 503 : 200,
     json: async () => initialError ? { detail: "Offline" } : { notebooks: items } });
   const context = vm.createContext({
@@ -48,6 +49,7 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
       return nodes[id];
     }, createElement: () => new Element() },
     window: { location: { assign: (url) => navigation.push(url) },
+      confirm: () => confirmed,
       matchMedia: () => ({ matches: reducedMotion }),
       addEventListener: (name, handler) => { windowHandlers[name] = handler; } },
     URLSearchParams, setTimeout: (callback, delay) => timers.push({ callback, delay }),
@@ -56,6 +58,7 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   vm.runInContext(source, context);
   await tick();
   return { nodes, body, calls, navigation, timers, context, windowHandlers,
+    confirm: () => { confirmed = true; },
     respond: (callback) => { respond = callback; } };
 }
 
@@ -83,7 +86,6 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   nodes.notebookSort.handlers.change();
   assert.deepEqual(titles(), ["Alpha", "Zebra"]);
 
-  // Renaming uses PATCH, preserves the ID, and updates the visible card.
   nodes.notebookGrid.children[0].children[1].handlers.click();
   assert.equal(nodes.newNotebookTitle.value, "Alpha");
   assert.equal(nodes.notebookDialog.open, true);
@@ -96,7 +98,6 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   assert.deepEqual(titles(), ["Renamed", "Zebra"]);
   assert.equal(nodes.notebookDialog.open, false);
 
-  // Invalid input sends no request; failed saves keep the dialog usable.
   nodes.newNotebook.handlers.click();
   nodes.newNotebookTitle.value = "   ";
   const previousCalls = fixture.calls.length;
@@ -112,7 +113,6 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   assert.equal(nodes.cancelNotebook.disabled, false);
   assert.equal(nodes.newNotebookTitle.disabled, false);
 
-  // While saving, block duplicate submits and Escape cancellation.
   let resolve;
   fixture.respond(() => new Promise((done) => { resolve = done; }));
   const saving = nodes.notebookForm.handlers.submit({ preventDefault() {} });
@@ -132,6 +132,18 @@ async function setup(items = [], reducedMotion = false, initialError = false) {
   const empty = await setup();
   assert.equal(empty.nodes.libraryEmpty.hidden, false);
   assert.equal(empty.nodes.emptyCreate.hidden, false);
+  const deletion = await setup([newer, older]);
+  const deleteButton = () => deletion.nodes.notebookGrid.children[0].children[2];
+  assert.equal(deleteButton().attributes["aria-label"], "Delete Alpha");
+  await deleteButton().handlers.click();
+  assert.equal(deletion.calls.length, 1, "Cancel must not send a delete request");
+  deletion.confirm();
+  deletion.respond(() => ({ ok: true, json: async () => ({ status: "deleted" }) }));
+  await deleteButton().handlers.click();
+  assert.equal(deletion.calls.at(-1).options.method, "DELETE");
+  assert.equal(deletion.calls.at(-1).url, "http://localhost:8000/notebooks/new");
+  assert.equal(deletion.nodes.notebookCount.textContent, 1);
+  assert.equal(deletion.nodes.notebookGrid.children[0].children[0].children[1].textContent, "Zebra");
   const failed = await setup([], false, true);
   assert.match(failed.nodes.libraryStatus.textContent, /Offline/);
   assert.equal(failed.nodes.refreshNotebooks.disabled, false);

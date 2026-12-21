@@ -56,7 +56,19 @@
             <small>PDF, DOCX, TXT or PPTX</small>
             <span class="browse-label">Browse files</span>
           </label>
-          <label class="ocr-setting"><input type="checkbox" id="pdfOcrEnabled"> <span>OCR for PDFs</span></label>
+          <div class="source-upload-actions">
+            <div class="ocr-setting">
+              <span id="ocrLabel">OCR</span>
+              <div class="ocr-options" role="radiogroup" aria-labelledby="ocrLabel">
+                <label><input type="radio" name="pdfOcr" id="pdfOcrEnabled" value="yes"><span>Yes</span></label>
+                <label><input type="radio" name="pdfOcr" value="no" checked><span>No</span></label>
+              </div>
+            </div>
+            <button class="ghost-button deep-summary-button" id="deepSummaryButton" type="button" aria-haspopup="dialog" aria-controls="chapterSummariesModal">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>
+              Deep Summary
+            </button>
+          </div>
 
           <div class="youtube-box" id="youtubeBox">
             <div class="youtube-label">
@@ -162,6 +174,21 @@
               </button>
               <textarea id="chatInput" rows="1" placeholder="Ask your notebook anything…"></textarea>
               <div class="composer-actions">
+                <label class="composer-hops" id="chatQueriesControl" hidden>
+                  Max queries
+                  <select id="chatMaxQueries">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                    <option value="6" selected>6</option>
+                    <option value="7">7</option>
+                    <option value="8">8</option>
+                    <option value="9">9</option>
+                    <option value="10">10</option>
+                  </select>
+                </label>
                 <label class="composer-hops" id="chatHopsControl" hidden>
                   Max hops
                   <select id="chatMaxHops">
@@ -441,7 +468,7 @@
     <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/contrib/auto-render.min.js"></script>
-    <script defer src="app.js?v=34"></script>
+    <script defer src="app.js?v=35"></script>
     <script defer src="testweaver.js?v=2"></script>
   </body>
 </html>

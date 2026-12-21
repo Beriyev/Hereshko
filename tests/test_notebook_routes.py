@@ -1,24 +1,37 @@
+import json
 import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.routes_notebooks import router
+from app.clients.weaviate_client import get_weaviate_service
+from app.core.exceptions import IngestionError
 from app.core.normalization import Document, SourceType
-from app.storage import database
+from app.storage import database, persistence, prepared_sources
 
 
 class NotebookRouteTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "notebooks.db"
+        root = Path(directory.name)
+        path = root / "notebooks.db"
+        self.prepared_root = root / "prepared_sources"
+        self.persist_root = root / "persist"
+        for module, name, location in (
+            (prepared_sources, "PREPARED_SOURCES_DIR", self.prepared_root),
+            (persistence, "persist_dir", self.persist_root),
+        ):
+            directory_patch = patch.object(module, name, location)
+            directory_patch.start()
+            self.addCleanup(directory_patch.stop)
         connections = []
 
         def test_connection():
@@ -38,6 +51,8 @@ class NotebookRouteTests(unittest.TestCase):
         database.init_db()
         app = FastAPI()
         app.include_router(router)
+        self.weaviate = Mock()
+        app.dependency_overrides[get_weaviate_service] = lambda: self.weaviate
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
 
@@ -116,6 +131,40 @@ class NotebookRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["title"], "Renamed")
         self.assertEqual(response.json()["source_count"], 0)
+
+    def test_delete_removes_notebook_and_its_sources_and_chat(self):
+        notebook_id = self.create()["notebook_id"]
+        self.add_source(notebook_id, "test-source")
+        database.save_exchange(notebook_id, "test-session", "Question", "Answer")
+        for source_id, owner in (("test-source", notebook_id), ("unindexed", notebook_id), ("other", "nb-1")):
+            prepared = self.prepared_root / source_id
+            prepared.mkdir(parents=True)
+            (prepared / "source.json").write_text(json.dumps({"notebook_id": owner}), encoding="utf-8")
+            (prepared / "upload.txt").write_text("upload", encoding="utf-8")
+            persisted = self.persist_root / source_id / "images"
+            persisted.mkdir(parents=True)
+            (persisted / "description.txt").write_text("description", encoding="utf-8")
+
+        response = self.client.delete(f"/notebooks/{notebook_id}")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.weaviate.delete_notebook_chunks.assert_called_once_with(notebook_id)
+        self.assertEqual(self.client.get(f"/notebooks/{notebook_id}").status_code, 404)
+        self.assertEqual(database.list_sources(notebook_id), [])
+        self.assertEqual(database.get_window(notebook_id, "test-session"), [])
+        self.assertEqual(self.client.get("/notebooks/nb-1").status_code, 200)
+        for root in (self.prepared_root, self.persist_root):
+            self.assertEqual([path.name for path in root.iterdir()], ["other"])
+
+    def test_index_failure_keeps_notebook_and_retry_can_delete_it(self):
+        self.weaviate.delete_notebook_chunks.side_effect = IngestionError("Index unavailable")
+        self.assertEqual(self.client.delete("/notebooks/nb-1").status_code, 500)
+        self.assertEqual(self.client.get("/notebooks/nb-1").status_code, 200)
+
+        self.weaviate.delete_notebook_chunks.side_effect = None
+        self.assertEqual(self.client.delete("/notebooks/nb-1").status_code, 200)
+        database.init_db()
+        self.assertEqual(self.client.get("/notebooks/nb-1").status_code, 404)
 
 
 if __name__ == "__main__":

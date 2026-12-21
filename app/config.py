@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     openrouter_chat_model: str = "deepseek/deepseek-v4.1-flash-1214:nitro"
     openrouter_study_model: str = "deepseek/deepseek-v4.1-flash-1214"
     openrouter_summarizer_model: str = "deepseek/deepseek-v4.1-flash-1214"
-    openrouter_vlm_model: str = "minimax/minimax-m3.1-flash"
+    openrouter_vlm_model: str = "deepseek/deepseek-v4.1-flash-1214"
     openrouter_summarizer_thinking: bool = False
 
     yt_player_client: str = ""

@@ -22,6 +22,8 @@ const elements = {
   thinkingLabel: document.getElementById("thinkingLabel"),
   hopsControl: document.getElementById("chatHopsControl"),
   maxHops: document.getElementById("chatMaxHops"),
+  queriesControl: document.getElementById("chatQueriesControl"),
+  maxQueries: document.getElementById("chatMaxQueries"),
   modeButton: document.getElementById("modeButton"),
   modeLabel: document.getElementById("modeLabel"),
   notebookTitle: document.getElementById("notebookTitle"),
@@ -922,6 +924,7 @@ async function submitPrompt(prompt) {
   elements.modeButton.disabled = true;
   elements.thinking.disabled = true;
   elements.maxHops.disabled = true;
+  elements.maxQueries.disabled = true;
   elements.empty?.remove();
   createMessage("user", cleanPrompt);
   elements.input.value = "";
@@ -965,6 +968,7 @@ async function submitPrompt(prompt) {
       thinking,
     };
     if (maxHops !== null) body.max_hops = maxHops;
+    if (chatMode === "l2") body.max_queries = Number(elements.maxQueries.value);
     const payload = await requestChatStream(body, research, reveal.append, reasoning?.append);
     reasoning?.finish(payload.reasoning);
     await reveal.finish();
@@ -988,6 +992,7 @@ async function submitPrompt(prompt) {
     elements.modeButton.disabled = false;
     elements.thinking.disabled = false;
     elements.maxHops.disabled = false;
+    elements.maxQueries.disabled = false;
   }
 }
 
@@ -1003,6 +1008,7 @@ elements.modeButton.addEventListener("click", () => {
   elements.modeButton.setAttribute("aria-pressed", String(chatMode !== "l1"));
   elements.modeLabel.textContent = chatMode.toUpperCase();
   elements.hopsControl.hidden = chatMode !== "l3";
+  elements.queriesControl.hidden = chatMode !== "l2";
   showToast(`${chatMode.toUpperCase()} mode enabled`);
 });
 
@@ -1649,6 +1655,7 @@ function openSourceGuide(view) {
   chapterDialog.showModal();
   showChapterSummaries();
 }
+document.getElementById("deepSummaryButton").addEventListener("click", () => openSourceGuide("summaries"));
 document.getElementById("chapterSummariesButton").addEventListener("click", () => openSourceGuide("summaries"));
 document.getElementById("formulaeSheetButton").addEventListener("click", () => openSourceGuide("formulae"));
 document.getElementById("proceduresSheetButton").addEventListener("click", () => openSourceGuide("procedures"));

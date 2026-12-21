@@ -1,6 +1,6 @@
 # Hereshko
 
-Hereshko is a local study workspace. Collect files and web pages in a notebook, ask questions with citations, and turn individual sources into section summaries, formula sheets, mind maps, and practice tests.
+Hereshko is a local study workspace. Collect files and web pages in a notebook, ask questions with citations, and turn individual sources into section summaries, formula sheets, procedure lists, mind maps, and practice tests. Deep Summary also describes indexed figures using the surrounding section and makes those descriptions searchable.
 
 ## Quick start
 
@@ -39,9 +39,10 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 ## Use a notebook
 
 1. Create or open a notebook at [localhost:4173](http://localhost:4173).
-2. Upload a file or paste a web page URL and choose **Scrape site**. For scanned PDFs, enable **OCR for PDFs** before uploading. OCR is off by default.
-3. Wait for indexing, then ask a question in **L1**. Click **L1** beside the chat input to switch to **L2** for questions that need several searches. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its description when available.
-4. Use **Studio** to study a single source, or refresh the notebook overview for a short introduction based on the first 2,000 characters of each source.
+2. Upload a file or paste a web page URL and choose **Scrape site**. Set **OCR** to **Yes** before uploading a scanned PDF. The default is **No**.
+3. Wait for indexing, then use **Deep Summary** beside the upload area. Choose a source and click **Generate summaries** to build its study guide and describe eligible figures. Generation runs on demand after ingestion.
+4. Ask a question in **L1**, or use the mode button beside the chat input to switch to **L2** or **L3**. L2 has a **Max queries** setting, and L3 has a **Max hops** setting. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its saved description.
+5. Use **Studio** to study a single source, or refresh the notebook overview for an introduction based on saved source previews.
 
 | Source | What Hereshko extracts |
 | --- | --- |
@@ -55,8 +56,9 @@ Web scraping supports individual pages. Site crawling and YouTube ingestion are 
 
 ### Study tools
 
-- **Source summaries** opens the selected source's saved study guide. If the source has no guide yet, click **Generate summaries** to build one from its saved extraction. Select a section in the tree to read its summary and see its character range. Older guides may show token ranges.
-- **Formulae sheet** uses the same saved study guide. It displays the formulas and inequalities identified by the study model, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX. Generating or regenerating from either view updates both.
+- **Source summaries** opens the same guide as **Deep Summary**. Select a section to read its summary and see the corresponding character range in the original extraction. Older guides may show token ranges.
+- **Formulae sheet** displays formulas and inequalities from the saved guide, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX.
+- **Procedures** displays the ordered steps extracted from the same guide. Generating or regenerating the guide updates all three views.
 - **GraphWeaver** generates an interactive mind map from the selected source. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
 - **TestWeaver** generates multiple-choice practice from a selected source. Check your answers to see scores and explanations. The written-question mode is currently blocked during expected-answer generation.
 
@@ -93,7 +95,7 @@ flowchart TB
     api <--> metadata
     index --> vectors
     vectors --> search
-    vectors --> parents
+    vectors --> children
     index -->|After indexing| documents
     index -->|Register source| metadata
     documents --> studio["Studio study tools"]
@@ -102,24 +104,31 @@ flowchart TB
     answer --> browser
 ```
 
-The API, notebook data, and vector index run locally. OpenRouter receives source text for embeddings and study tools, retrieved passages for reranking and answers, and available figure crops for descriptions.
+The API, notebook data, and vector index run locally. OpenRouter receives source text for embeddings and study tools, retrieved passages for reranking and answers, and eligible figure crops with section summaries when you run Deep Summary.
 
 ### Source ingestion and L1 retrieval
 
-1. The API prepares the file or web page, then normalizes it into blocks. PDF and PowerPoint blocks retain available headings and page or slide locations. For detected figures, ingestion saves the crop and asks the vision model for a searchable description. The normalized block falls back to a caption or generic label when a description is unavailable.
-2. The chunker groups whole blocks into parent passages targeting 1,500 tokens, then groups whole blocks into child passages targeting 256 tokens. Blocks are never split, so a passage can exceed its target. Each child carries the locations of its blocks, its order within the parent, the source title, and the starting heading path. The indexer embeds the children in batches and stores them with their parent passages in Weaviate. The API saves the normalized document and registers the notebook source after indexing succeeds.
-3. L1 embeds the question, then combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and selects up to three distinct parent groups in reranked order. It fetches each group's children in their original order.
-4. The chat model uses those children and available conversation context to generate an answer. Citations point to individual supporting children with their available source locations. When the answer includes an inline figure, the browser uses the response's image mapping to load the original crop.
+1. The API prepares the file or web page, then normalizes it into blocks. PDF and PowerPoint blocks retain available heading paths and page or slide locations. For each retained figure, ingestion saves a PNG and creates an image block with a marker and its caption or a generic label.
+2. The chunker groups whole blocks into parent passages targeting 1,500 tokens and child passages targeting 256 tokens. A passage can exceed its target when blocks are large. Each text block uses its own heading path as a breadcrumb when available. Every figure gets a standalone child linked to the parent of the surrounding text. The child's ID is the image block ID, and its initial text contains the image marker.
+3. The indexer embeds the children and stores them with their parent passages, source metadata, locations, and order in Weaviate. After indexing, the API saves the normalized document and registers the source in SQLite.
+4. L1 combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and loads children from up to three selected parents in source order.
+5. The answer model receives the selected chunks, their source types and available locations, and the conversation context. Citations point to individual supporting children. For inline figures, the browser uses the image marker to load the saved PNG.
 
-Reindex sources created before child ordering and location metadata were added to use the current L1 retrieval and citations.
+Re-add older sources to rebuild breadcrumbs and create standalone image children. Sources indexed before child order and location metadata were available also need reindexing to use the current retrieval and citation behavior.
 
 ### L2 retrieval
 
-L2 resolves follow-up questions against session history when a session is available. The decomposer uses the resolved question and any saved source summaries in the notebook to identify up to six information needs. Sources without a saved guide can still contribute indexed passages to the answer.
+L2 resolves follow-up questions against session history when available. The decomposer uses the resolved question and saved source summaries to identify distinct information needs. **Max queries** accepts 1–10 and defaults to 6. The planner can use fewer searches, and the backend applies the cap to its output. Sources without a study guide can still contribute indexed passages.
 
-L2 embeds the information needs in a batch and retrieves up to 25 child chunks per need within the notebook. It deduplicates the results by chunk ID and generates one cited answer. The progress panel shows what L2 is searching for and whether each search found matches. `POST /chat/l2` streams these events and the final answer as newline-delimited JSON. When a session is present, the resolved question and its information needs are saved together with the final answer as one exchange.
+Each query uses the shared hybrid retrieval and reranking path, with up to 30 child candidates and three expanded parent groups per query. L2 runs up to six searches concurrently, deduplicates the retrieved children by ID, and generates one cited answer. The progress panel shows each query and whether it found matches.
 
-### Source summaries and formulae
+### L3 retrieval
+
+L3 uses a LangGraph loop to plan searches and assess whether the retrieved evidence covers the question. Each hop runs up to three searches and expands up to two parent groups per search. The planner receives source and location metadata, tracks findings and open requirements, and searches for new parent groups on later hops. The loop stops when it has enough evidence, has no new searches to run, or reaches **Max hops**, which accepts 1–10 and defaults to 5.
+
+The final answer uses children from the parents that support the planner's findings and receives any unresolved requirements. The progress panel shows the searches, findings, and remaining evidence needs. The chat endpoints `/chat/l1`, `/chat/l2`, and `/chat/l3` stream newline-delimited JSON. The request fields `max_queries` and `max_hops` control L2 and L3 respectively.
+
+### Deep Summary and figure descriptions
 
 ```mermaid
 flowchart LR
@@ -128,10 +137,18 @@ flowchart LR
     study --> guide[("Saved sections and formulae")]
     guide --> tree["Source summaries tree"]
     guide --> sheet["Formulae sheet"]
+    guide --> vision["Describe indexed figures using section summaries"]
+    source -->|"Saved PNGs and image markers"| vision
+    vision --> descriptions[("Saved figure descriptions")]
+    vision --> vectors[("Updated image children and embeddings")]
     source --> map["GraphWeaver mind map"]
 ```
 
-The study guide runs on demand. The study model identifies chapter or topic boundaries at extracted block starts and returns structured summaries, formulas, and procedures for the resulting sections. Successful sections are saved in `summaries.json`, which the Studio views and L2 read on later requests. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
+1. Deep Summary reads the saved extraction and skips blocks shorter than 100 characters for chapter detection and section summaries. The study model finds chapter or topic boundaries and extracts summaries, formulas, and procedures. The stored character ranges refer to the original extraction, including the skipped blocks.
+2. After the section summaries finish, Deep Summary finds image markers within their original character ranges. It sends the corresponding PNGs and generated section summary to the vision model in batches of up to four images, with up to six vision calls running concurrently. Images without a standalone indexed child are skipped.
+3. The vision model returns technical explanations keyed by image block ID. The application saves each description beside its PNG as `<block_id>_description.txt`, then embeds the image marker and description together and updates the existing Weaviate child. The image can then match searches on the content of its description.
+
+The study guide is saved to `summaries.json` and read by the Studio views and the L2 and L3 planners. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
 
 ### TestWeaver generation and grading
 
@@ -163,10 +180,11 @@ Override these defaults in `.env` and restart the backend. The reranker is set i
 
 | Purpose | Setting | Default |
 | --- | --- | --- |
-| Chat answers, query resolution, and L2 decomposition | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
+| Chat answers, query resolution, and L2/L3 planning | `OPENROUTER_CHAT_MODEL` | `deepseek/deepseek-v4.1-flash-1214:nitro` |
 | Source summaries, formulae, maps, and tests | `OPENROUTER_STUDY_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | Notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
-| Figure descriptions | `OPENROUTER_VLM_MODEL` | `minimax/minimax-m3.1-flash` |
+| Figure descriptions | `OPENROUTER_VLM_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
+| Reasoning for notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_THINKING` | `false` |
 | Embeddings | `EMBED_MODEL`, `EMBED_DIMENSIONS` | `qwen/qwen3-embedding-8b`, 1,024 dimensions |
 | Reranking | Set in code | `cohere/rerank-5-fast` |
 
@@ -181,17 +199,18 @@ If you are upgrading from the previous local embedding model, remove and re-add 
 | `data/persist/<source_id>/` | Normalized `document.json`, figure crops and available descriptions, plus `summaries.json` and `formulae.txt` after study-guide generation |
 | Docker volume `weaviate_data` | Indexed passages, vectors, and source metadata |
 
-Removing a source from a notebook removes its source record and indexed passages. Prepared files and persisted extractions remain on disk. The bundled Weaviate configuration enables anonymous access for local development.
+Removing an individual source removes its source record and indexed passages. The prepared and extracted files stay on disk until notebook deletion. Use the trash button on a notebook card to permanently delete that notebook's source records, chat history, search index entries, prepared uploads, and generated source files, including images and summaries. The bundled Weaviate configuration enables anonymous access for local development.
 
 ## Development
 
 The frontend is static HTML, CSS, and JavaScript in `frontend/`. FastAPI starts from `app.main:app`. Ingestion and retrieval live in `app/services/`, persistence in `app/storage/`, and regressions in `tests/`.
 
-See [interactive API docs](http://localhost:8000/docs) for the full endpoint list. `GET /sources/{source_id}/summaries` reads a saved study guide. `POST /sources/{source_id}/summaries` generates and saves its sections and formulae from the persisted extraction.
+See [interactive API docs](http://localhost:8000/docs) for the full endpoint list. `GET /sources/{source_id}/summaries` reads a saved study guide. `POST /sources/{source_id}/summaries` generates the guide and updates eligible figures. `GET /chat/images/{document_id}/{block_id}` reads a saved figure description. `DELETE /notebooks/{notebook_id}` permanently deletes a notebook and its associated data.
 
 ```powershell
 uv run python -m unittest tests.test_async_indexing tests.test_extraction_persistence tests.test_model_warmup
-node --test tests/test_notebook_frontend.cjs tests/test_notebook_streaming.cjs
+uv run python -m unittest tests.test_child_locations tests.test_l3_assess_plan tests.test_notebook_routes
+node --test tests/test_l2_frontend.cjs tests/test_notebook_frontend.cjs tests/test_notebook_streaming.cjs
 ```
 
 For browser checks covering citations, figures, study guides, and mind maps, install Playwright Chromium and run:

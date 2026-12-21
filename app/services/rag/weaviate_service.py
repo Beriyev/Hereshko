@@ -21,7 +21,11 @@ class WeaviateService:
                 )
             )
         )
-        self.create_collection()
+        try:
+            self.create_collection()
+        except Exception:
+            self.client.close()
+            raise
 
     def close(self) -> None:
         self.client.close()
@@ -119,6 +123,18 @@ class WeaviateService:
             )
         except Exception as error:
             raise IngestionError(f"Failed to insert child chunk: {error}") from error
+
+    def indexed_image_ids(self, document_id: str, block_ids: list[str]) -> set[str]:
+        collection = self.client.collections.get("ChildChunks")
+        response = collection.query.fetch_objects_by_ids(block_ids, limit=len(block_ids))
+        return {
+            str(child.uuid) for child in response.objects
+            if child.properties.get("document_id") == document_id
+        }
+
+    def update_image_child(self, block_id: str, content: str, embedding: list[float]) -> None:
+        collection = self.client.collections.get("ChildChunks")
+        collection.data.update(uuid=block_id, properties={"content": content}, vector=embedding)
 
     def delete_document_chunks(self, document_id: str) -> None:
         parent_collection = self.client.collections.get("ParentChunks")

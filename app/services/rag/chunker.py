@@ -1,6 +1,6 @@
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-from app.core.normalization import Block, Document
+from app.core.normalization import Block, Document, SourceLocation
 from app.core.chunking import ParentChunk, ChildChunk
 
 from uuid import uuid4
@@ -60,38 +60,42 @@ def build_children(parent: ParentChunk,max_tokens: int=256) -> list[ChildChunk]:
     child_chunk_list = []
     current_text = ""
     current_locations = []
-    current_path = []
 
-    def append_child():
-        breadcrumb = "->".join(current_path)
-        prefix = f"{parent.source_name}\n{breadcrumb}" if breadcrumb else parent.source_name
+    def append_child(content: str, locations: list[SourceLocation], child_id: str):
         child_chunk_list.append(
             ChildChunk(
-                child_id=str(uuid4()),
+                child_id=child_id,
                 parent_id=parent.parent_id,
                 document_id=parent.document_id,
                 notebook_id=parent.notebook_id,
-                content=f"{prefix}\n\n{current_text}",
+                content=content,
                 source_type=parent.source_type,
                 source_name=parent.source_name,
                 source_identifier=parent.source_identifier,
                 order=len(child_chunk_list) + 1,
-                locations=current_locations,
+                locations=locations,
             )
         )
 
+    def append_image(block: Block):
+        marker = block.text.partition("\n")[0]
+        append_child(marker, block.locations, block.block_id)
+
     for block in parent.blocks:
-        if current_text and _get_token_count(current_text) >= max_tokens:
-            append_child()
+        if current_text and (block.type == "image" or _get_token_count(current_text) >= max_tokens):
+            append_child(f"{parent.source_name}\n\n{current_text}", current_locations, str(uuid4()))
             current_text = ""
             current_locations = []
-        if not current_text:
-            current_path = block.heading_path
-        current_text += ("\n\n" if current_text else "") + block.text
+        if block.type == "image":
+            append_image(block)
+            continue
+        breadcrumb = "->".join(block.heading_path)
+        block_text = f"{breadcrumb}\n\n{block.text}" if breadcrumb else block.text
+        current_text += ("\n\n" if current_text else "") + block_text
         current_locations.extend(block.locations)
 
     if current_text:
-        append_child()
+        append_child(f"{parent.source_name}\n\n{current_text}", current_locations, str(uuid4()))
 
     return child_chunk_list
 

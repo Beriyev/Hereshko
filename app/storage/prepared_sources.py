@@ -20,6 +20,21 @@ UPLOAD_TYPES = {
 }
 
 
+def list_prepared_source_ids(notebook_id: str) -> set[str]:
+    root = PREPARED_SOURCES_DIR.resolve()
+    source_ids = set()
+    for path in root.glob("*/source.json"):
+        if path.resolve() != path:
+            continue
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            continue
+        if isinstance(metadata, dict) and metadata.get("notebook_id") == notebook_id:
+            source_ids.add(path.parent.name)
+    return source_ids
+
+
 def store_upload(file: BinaryIO, filename: str, notebook_id: str, metadata: dict | None = None) -> dict:
     name = Path(filename).name
     suffix = Path(name).suffix.lower()

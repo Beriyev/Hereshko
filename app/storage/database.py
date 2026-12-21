@@ -24,6 +24,9 @@ def get_connection() -> sqlite3.Connection:
 
 def init_db() -> None:
     with get_connection() as connection:
+        existing_notebooks = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notebooks'"
+        ).fetchone()
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS notebooks (
@@ -93,6 +96,9 @@ def init_db() -> None:
 
             """
         )
+
+        if existing_notebooks:
+            return
 
         now = datetime.now(timezone.utc).isoformat()
         connection.execute(
@@ -294,6 +300,13 @@ def delete_all_sources(notebook_id: str) -> int:
 
     notebook_summaries.pop(notebook_id, None)
     return cursor.rowcount
+
+def delete_notebook(notebook_id: str) -> bool:
+    with get_connection() as connection:
+        cursor = connection.execute("DELETE FROM notebooks WHERE notebook_id = ?", (notebook_id,))
+    notebook_summaries.pop(notebook_id, None)
+    return cursor.rowcount > 0
+
 
 def save_notebook(notebook_id: str, title: str, created_at: str, updated_at: str) -> None:
     with get_connection() as connection:

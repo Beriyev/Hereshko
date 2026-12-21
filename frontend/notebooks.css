@@ -22,9 +22,9 @@ body.notebook-library { overflow: auto; }
 .library-search svg { width: 15px; height: 15px; color: var(--muted); flex-shrink: 0; }
 .library-search input { width: 160px; min-width: 0; background: transparent; border: 0; color: var(--text); font-size: 11px; }
 .library-controls select { max-width: 155px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); padding: 9px; font-size: 11px; }
-.library-refresh, .notebook-rename { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: transparent; cursor: pointer; transition: color 180ms, background 180ms; }
+.library-refresh, .notebook-rename, .notebook-delete { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: transparent; cursor: pointer; transition: color 180ms, background 180ms; }
 .library-refresh:hover, .notebook-rename:hover { color: var(--text); background: var(--accent-soft); }
-.library-refresh svg, .notebook-rename svg { width: 16px; height: 16px; }
+.library-refresh svg, .notebook-rename svg, .notebook-delete svg { width: 16px; height: 16px; }
 .library-refresh:disabled svg { animation: librarySpin 1s linear infinite; }
 .library-status { color: var(--muted); font-size: 12px; margin: 18px 0; }
 .library-status[hidden], .library-empty[hidden], .dialog-error[hidden], .library-action[hidden] { display: none; }
@@ -39,7 +39,11 @@ body.notebook-library { overflow: auto; }
 .notebook-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; color: var(--muted-2); font-size: 10px; }
 .notebook-bottom svg { width: 16px; height: 16px; transition: transform 180ms; }
 .notebook-card:hover .notebook-bottom svg { transform: translateX(4px); }
-.notebook-rename { position: absolute; right: 18px; top: 23px; border-color: transparent; }
+.notebook-rename, .notebook-delete { position: absolute; top: 23px; border-color: transparent; }
+.notebook-rename { right: 54px; }
+.notebook-delete { right: 18px; }
+.notebook-delete:hover:not(:disabled) { color: #ffb6b6; background: rgba(255, 94, 94, 0.12); }
+.notebook-delete:disabled { opacity: 0.5; cursor: wait; }
 .library-empty { padding: 70px 20px; text-align: center; animation: libraryEnter 400ms both; }
 .library-empty > svg { width: 38px; height: 38px; color: var(--muted); }
 .library-empty h3 { font-family: Georgia, serif; font-size: 28px; font-weight: 400; margin: 22px 0 10px; }

@@ -1,5 +1,6 @@
 import asyncio
 import re
+import shutil
 from ast import literal_eval
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,8 +15,10 @@ from app.core.notebook import (
     NotebookCreateRequest
 )
 from app.services.rag.llm import generate_preview_summary
-from app.storage.database import delete_all_sources, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
-from app.storage.persistence import load_chapter_summaries, load_document
+from app.storage.database import delete_all_sources, delete_notebook, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
+from app.storage.persistence import document_directory, load_chapter_summaries, load_document
+from app.storage import prepared_sources
+from app.storage.prepared_sources import list_prepared_source_ids
 from app.clients.weaviate_client import get_weaviate_service
 from app.services.rag.weaviate_service import WeaviateService
 from app.core.notebook import SourceResponse
@@ -133,6 +136,42 @@ def get_source_chapter_summaries(notebook_id: str, document_id: str) -> dict:
     return {"sections": sections}
 
 
+@router.delete("/{notebook_id}")
+def remove_notebook(
+    notebook_id: str,
+    weaviate_service: WeaviateService = Depends(get_weaviate_service),
+) -> dict[str, str]:
+    if get_notebook(notebook_id) is None:
+        raise HTTPException(status_code=404, detail="Notebook not found.")
+
+    source_ids = {source["document_id"] for source in list_sources(notebook_id)}
+    try:
+        source_ids.update(list_prepared_source_ids(notebook_id))
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=f"Could not locate notebook files: {error}") from error
+
+    try:
+        weaviate_service.delete_notebook_chunks(notebook_id)
+    except IngestionError as error:
+        raise HTTPException(status_code=500, detail=f"Notebook removal failed in Weaviate: {error}") from error
+
+    try:
+        for source_id in source_ids:
+            for directory in (document_directory(source_id), prepared_sources.PREPARED_SOURCES_DIR / source_id):
+                if directory.resolve() != directory.parent.resolve() / directory.name:
+                    raise ValueError("Source directory points outside its expected location.")
+                try:
+                    shutil.rmtree(directory)
+                except FileNotFoundError:
+                    if directory.exists():
+                        raise
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=f"Could not remove notebook files: {error}") from error
+
+    delete_notebook(notebook_id)
+    return {"status": "deleted", "notebook_id": notebook_id}
+
+
 @router.delete("/{notebook_id}/sources/{document_id}")
 def remove_notebook_source(
     notebook_id: str,
@@ -246,7 +285,6 @@ async def generate_notebook_summary(
         ) from error
 
     notebook_summaries[notebook_id] = summary.summary
-    # The empty session key stores the shared overview in the existing table.
     await asyncio.to_thread(save_notebook_overview, notebook_id, "", summary.title, summary.summary)
 
     return SummaryResponse(

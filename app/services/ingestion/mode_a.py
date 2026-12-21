@@ -1,15 +1,10 @@
 import json
-import logging
-from base64 import b64encode
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
 import torch
-from openai import APIError, APIStatusError, AsyncOpenAI
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import HeadingHierarchyOptions, PdfPipelineOptions
@@ -20,24 +15,17 @@ from docling_core.types.doc.items.picture.picture import PictureItem
 from docling_core.types.doc.items.table.table import TableItem
 from docling_core.types.doc.items.text import SectionHeaderItem, TextItem
 from docling.datamodel.pipeline_options import ConvertPipelineOptions
-from PIL.Image import Image
-
-from app.clients.openrouter_client import response_text
-from app.config import settings
 from app.core.exceptions import IngestionError
 from app.core.normalization import Block, Document, SourceLocation, SourceType
 from app.storage.persistence import document_directory
 
 import asyncio
 
-logger = logging.getLogger(__name__)
-
 EXCLUDED_PICTURE_LABELS = {
     "logo", "icon", "stamp", "signature", "qr_code", "bar_code",
     "calendar", "crossword_puzzle", "music", "other",
 }
 MIN_EXCLUSION_CONFIDENCE = 0.8
-SKIP_IMAGE = "SKIP_IMAGE"
 
 pdf_pipeline_options = PdfPipelineOptions(
     accelerator_options=AcceleratorOptions(
@@ -94,56 +82,6 @@ def _sync_convert_pptx(path: Path):
     with ppt_converter_lock:
         return ppt_converter.convert(path).document
 
-picture_client = AsyncOpenAI(
-    api_key=settings.openrouter_api_key.get_secret_value() or "missing-openrouter-api-key",
-    base_url="https://openrouter.ai/api/v1",
-)
-
-async def _describe_images(image: Image, heading_path: str, caption: str) -> str|None:
-    resized_image = image.copy()
-    resized_image.thumbnail((1280,1280))
-
-    buffer = BytesIO()
-    resized_image.save(buffer,format="PNG")
-    encoded_image = b64encode(buffer.getvalue()).decode("ascii")
-    response = await picture_client.chat.completions.create(
-        model=settings.openrouter_vlm_model,
-        max_tokens=600,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "Only describe images with substantive content useful for document retrieval, "
-                            "such as a diagram, chart, informative photograph, or readable source material. "
-                            "If the image is blank or contains only decoration, a logo, a watermark, "
-                            f"or slide background graphics, return exactly {SKIP_IMAGE}. "
-                            "Judge the visible image itself. A caption or section heading alone does not "
-                            "make the image informative. For informative images, describe them concisely. "
-                            "Include visible labels, arrows, and relationships. "
-                            "Distinguish visible details from inferences, and "
-                            "say when a detail is unclear.\n\n"
-                            f"Section: {heading_path}\n"
-                            f"Caption: {caption}"
-                        ),
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/png;base64,{encoded_image}"
-                        },
-                    },
-                ],
-            }
-        ],
-    )
-    if not response.choices:
-        return None
-    description = response.choices[0].message.content
-    return (description or "").strip() or None
-
 async def ingest_pdf(path: Path, source_id: str, notebook_id: str, filename: str, ocr_enabled: bool = False) -> Document:
     suff = path.suffix.lower()
     metadata_path = path.parent/"source.json"
@@ -169,7 +107,6 @@ async def ingest_pptx(path: Path, source_id: str, notebook_id: str, filename: st
 async def _build_document(document, source_id: str, notebook_id: str, filename: str,
                     metadata: dict, source_type: SourceType) -> Document:
     blocks_list = []
-    job_list = []
 
     active_headings: list[tuple[int,str]] = [] 
 
@@ -185,8 +122,6 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
         heading_path = [lvl for _,lvl in active_headings]
 
         image = None
-        heading = ""
-        caption=""
 
         if isinstance(item,PictureItem):
             classification = item.meta.classification if item.meta else None
@@ -201,8 +136,6 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
             image = item.get_image(document)
             if image is None:
                 continue
-            heading = "->".join(heading_path)
-            caption = item.caption_text(document)
         
         block_type = "null"
 
@@ -253,44 +186,20 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
                 )
                 blocks_list.append(block)   
             elif block_type == "image" and isinstance(item, PictureItem) and image is not None:
-                caption = caption or ""
+                caption = item.caption_text(document) or "Figure from the source document."
                 block = Block(
                     block_id=block_id,
-                    type="text",
-                    text=f"|image|{source_id}:{block_id}|/image|\n{caption or 'Figure from the source document.'}",
+                    type="image",
+                    text=f"|image|{source_id}:{block_id}|/image|\n{caption}",
                     heading_level=None,
                     heading_path=heading_path,
                     locations=locations
                 )
+                image_directory = document_directory(source_id) / "images"
+                image_directory.mkdir(parents=True, exist_ok=True)
+                image.save(image_directory / f"{block_id}.png", format="PNG")
                 blocks_list.append(block)
 
-                task = asyncio.create_task(_describe_images(image=image, heading_path=heading, caption=caption))
-                job_list.append((block, image, task))
-    descriptions = await asyncio.gather(*(job for _, _, job in job_list), return_exceptions=True)
-    skipped_descriptions = 0
-    discarded_image_ids = set()
-    for (block, image, _), description in zip(job_list, descriptions):
-        if description == SKIP_IMAGE:
-            discarded_image_ids.add(block.block_id)
-            continue
-        if isinstance(description, APIStatusError) and description.status_code == 402:
-            skipped_descriptions += 1
-        elif isinstance(description, APIError):
-            logger.warning("Could not describe figure %s in source %s: %s", block.block_id, source_id, description)
-        elif isinstance(description, BaseException):
-            raise description
-
-        image_directory = document_directory(source_id) / "images"
-        image_directory.mkdir(parents=True, exist_ok=True)
-        image.save(image_directory / f"{block.block_id}.png", format="PNG")
-        if isinstance(description, str):
-            block.text = f"|image|{source_id}:{block.block_id}|/image|\n{description}"
-            description_path = image_directory / f"{block.block_id}_description.txt"
-            description_path.write_text(description,encoding="utf-8")
-    if skipped_descriptions:
-        logger.warning("OpenRouter returned 402 for %d figure descriptions in source %s", skipped_descriptions, source_id)
-
-    blocks_list = [block for block in blocks_list if block.block_id not in discarded_image_ids]
     document = Document(
         document_id=source_id,
         notebook_id=notebook_id,

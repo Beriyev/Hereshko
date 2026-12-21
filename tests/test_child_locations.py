@@ -15,7 +15,10 @@ class ChildLocationTests(unittest.TestCase):
                 Block(type="text", text="first", locations=[SourceLocation(page_number=1)]),
                 Block(type="text", text="second", locations=[SourceLocation(page_number=2)]),
                 Block(type="table", text="a long table", locations=[SourceLocation(page_number=3)]),
-                Block(type="image", text="image marker", locations=[SourceLocation(page_number=4)]),
+                Block(
+                    block_id="image-id", type="image", text="|image|doc:image-id|/image|\nCaption",
+                    heading_path=["Figures"], locations=[SourceLocation(page_number=4)],
+                ),
             ],
         )
         with patch("app.services.rag.chunker._get_token_count", side_effect=len):
@@ -25,7 +28,8 @@ class ChildLocationTests(unittest.TestCase):
                          [[1, 2], [3], [4]])
         self.assertIn("first\n\nsecond", children[0].content)
         self.assertIn("a long table", children[1].content)
-        self.assertIn("image marker", children[2].content)
+        self.assertEqual(children[2].content, "|image|doc:image-id|/image|")
+        self.assertEqual(children[2].child_id, "image-id")
 
 
 if __name__ == "__main__":

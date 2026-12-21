@@ -29,7 +29,7 @@ their notebook. Identify the information needed to answer the question.
 Each item you produce will be used as a search query to retrieve source chunks.
 
 Guidelines:
-- Produce between 1 and 6 information needs. Use only as many as needed to
+- Produce between 1 and {max_queries} information needs. Use only as many as needed to
   cover the user's request. For a simple question, return one.
 - Write each item as a self-contained description of information to retrieve,
   using specific subjects and useful search terms.
@@ -74,7 +74,9 @@ async def decompose(session_id: str | None, request: ChatRequest) -> QueryList:
     messages: list[ChatCompletionMessageParam] = [
         {
             "role" : "system",
-            "content" : DECOMPOSER_PROMPT.format(summary_block=summary_block)
+            "content" : DECOMPOSER_PROMPT.format(
+                summary_block=summary_block, max_queries=request.max_queries,
+            )
         },
         {
             "role" : "user",
@@ -105,8 +107,7 @@ async def decompose(session_id: str | None, request: ChatRequest) -> QueryList:
     except ValidationError:
         return QueryList(queries=[resolved_query])
 
-    if len(result.queries) > 6:
-        result.queries = result.queries[:6]
+    result.queries = result.queries[:request.max_queries]
     return result if result.queries else QueryList(queries=[resolved_query])
 
 
