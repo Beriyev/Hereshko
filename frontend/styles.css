@@ -657,16 +657,29 @@ svg {
   color: var(--text);
 }
 
-.source-preview p {
-  max-height: 132px;
+#sourcePreviewText {
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(42vh, 24rem);
   margin: 0;
-  overflow-y: auto;
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 9px;
-  line-height: 1.65;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.source-preview-text:not(:has(*)) {
   white-space: pre-wrap;
 }
+
+.source-preview-text > :first-child { margin-top: 0; }
+.source-preview-text > :last-child { margin-bottom: 0; }
+.source-preview-text :is(ul, ol) { padding-inline-start: 1.5em; }
+.source-preview-text h1 { font-size: 1.35em; }
+.source-preview-text h2 { font-size: 1.2em; }
+.source-preview-text h3 { font-size: 1.1em; }
+.source-preview-text img { max-width: 100%; height: auto; }
 
 .source-card {
   display: grid;
@@ -1082,6 +1095,14 @@ svg {
 }
 
 .l3-status { display: inline-block; }
+.l3-heading-status { margin-inline-end: 10px; }
+.l3-hops {
+  float: inline-end;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.l3-hops > span { display: inline-block; }
 
 .l3-progress {
   max-height: min(36vh, 20rem);
@@ -1091,7 +1112,7 @@ svg {
 
 .l3-stages {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 8px;
   margin: 0;
   padding: 0;
@@ -1099,14 +1120,15 @@ svg {
 }
 
 .l3-stages li {
-  padding-top: 6px;
+  padding: 6px 8px;
   border-top: 2px solid var(--line-strong);
+  border-radius: 4px;
   font-size: 10px;
 }
 
-.l3-stages .is-complete { border-color: var(--muted); }
 .l3-stages [aria-current="step"] {
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--text);
 }
 
@@ -1134,18 +1156,17 @@ svg {
 
   .l3-research[open] > .l3-progress,
   .l3-evidence:not([hidden]),
-  .l3-status {
+  .l3-status,
+  .l3-hops > span {
     animation: l3SlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   .l3-stages li {
     animation: l3SlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    transition: border-color 200ms ease, color 200ms ease;
+    transition: border-color 200ms ease, background-color 200ms ease, color 200ms ease;
   }
 
   .l3-stages li:nth-child(2) { animation-delay: 28ms; }
-  .l3-stages li:nth-child(3) { animation-delay: 56ms; }
-  .l3-stages li:nth-child(4) { animation-delay: 84ms; }
   .l3-evidence li {
     animation: l3SlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--l3-delay, 0ms) both;
   }
@@ -1242,6 +1263,7 @@ svg {
 }
 
 .message-bubble code,
+.source-preview-text code,
 .summary-card > #summaryText code {
   padding: 0.12em 0.35em;
   border: 1px solid var(--line);
@@ -1253,6 +1275,7 @@ svg {
 }
 
 .message-bubble pre,
+.source-preview-text pre,
 .summary-card > #summaryText pre {
   overflow-x: auto;
   padding: 10px 12px;
@@ -1262,6 +1285,7 @@ svg {
 }
 
 .message-bubble pre code,
+.source-preview-text pre code,
 .summary-card > #summaryText pre code {
   padding: 0;
   border: 0;
@@ -1269,6 +1293,7 @@ svg {
 }
 
 .message-bubble .table-scroll,
+.source-preview-text .table-scroll,
 .summary-card > #summaryText .table-scroll {
   max-width: 100%;
   margin: 0.9em 0;
@@ -1287,6 +1312,7 @@ svg {
 }
 
 .message-bubble table,
+.source-preview-text table,
 .summary-card > #summaryText table {
   width: 100%;
   margin: 0;
@@ -1299,6 +1325,8 @@ svg {
 
 .message-bubble th,
 .message-bubble td,
+.source-preview-text th,
+.source-preview-text td,
 .summary-card > #summaryText th,
 .summary-card > #summaryText td {
   min-width: 110px;
@@ -1312,6 +1340,7 @@ svg {
 }
 
 .message-bubble th,
+.source-preview-text th,
 .summary-card > #summaryText th {
   color: var(--text);
   background: var(--surface-3);
@@ -1323,6 +1352,27 @@ svg {
 .table-scroll tr > :last-child { border-right: 0; }
 .table-scroll tbody tr:last-child > td { border-bottom: 0; }
 .table-scroll caption { padding: 10px 14px; color: var(--muted); text-align: left; }
+
+#sourcePreviewText .table-scroll {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+#sourcePreviewText table {
+  width: max-content;
+  min-width: 100%;
+}
+
+#sourcePreviewText :is(th, td) {
+  min-width: 0;
+  padding: 5px 8px;
+}
+
+#sourcePreviewText th { white-space: nowrap; }
 
 .ocr-setting {
   display: flex;
@@ -1569,6 +1619,25 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+.composer-hops:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.composer-hops select {
+  min-height: 30px;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
 }
 
 .composer-thinking {

@@ -20,6 +20,8 @@ const elements = {
   input: document.getElementById("chatInput"),
   thinking: document.getElementById("chatThinking"),
   thinkingLabel: document.getElementById("thinkingLabel"),
+  hopsControl: document.getElementById("chatHopsControl"),
+  maxHops: document.getElementById("chatMaxHops"),
   modeButton: document.getElementById("modeButton"),
   modeLabel: document.getElementById("modeLabel"),
   notebookTitle: document.getElementById("notebookTitle"),
@@ -61,9 +63,10 @@ function showToast(message) {
   toastTimer = setTimeout(() => elements.toast.classList.remove("show"), 2300);
 }
 
-function showBottomPanel(title, text, citation = null) {
+function showBottomPanel(title, text, citation = null, images = {}) {
   elements.sourcePreviewTitle.textContent = title;
-  elements.sourcePreviewText.textContent = text;
+  renderFormattedText(elements.sourcePreviewText, text, [], images, { sourceExcerpt: true });
+  elements.sourcePreviewText.scrollTop = 0;
   const metadata = elements.sourcePreviewMetadata;
   metadata.replaceChildren();
   const details = [];
@@ -202,7 +205,7 @@ async function streamText(target, text, formatted = false, citations = [], image
   [...target.children].forEach((element) => element.classList.remove("stream-block"));
 }
 
-function renderFormattedText(target, text, citations = [], images = {}) {
+function renderFormattedText(target, text, citations = [], images = {}, { sourceExcerpt = false } = {}) {
   target.replaceChildren();
   const imageMarkers = [];
   const mathExpressions = [];
@@ -221,7 +224,9 @@ function renderFormattedText(target, text, citations = [], images = {}) {
     marked.setOptions({ breaks: true, gfm: true });
     // Hereshko supports bold with **double asterisks** only. Remove stray
     // single markers before Markdown parsing so they cannot leak into output.
-    const normalizedMarkdown = renderText.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
+    const normalizedMarkdown = sourceExcerpt
+      ? renderText
+      : renderText.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
     const template = document.createElement("template");
     template.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
       USE_PROFILES: { html: true },
@@ -234,6 +239,8 @@ function renderFormattedText(target, text, citations = [], images = {}) {
       }
     }
     target.appendChild(template.content);
+  } else if (sourceExcerpt) {
+    target.textContent = renderText;
   } else {
     renderBasicFormatting(target, renderText);
   }
@@ -245,7 +252,7 @@ function renderFormattedText(target, text, citations = [], images = {}) {
     }
   }
   if (imageMarkers.length) decorateImageMarkers(target, imageMarkers, images);
-  decorateCitationMarkers(target, citations);
+  if (!sourceExcerpt) decorateCitationMarkers(target, citations, images);
   if (usedMarkdownRenderer) {
     decorateTables(target);
   }
@@ -377,7 +384,7 @@ function renderBasicFormatting(target, text) {
   });
 }
 
-function decorateCitationMarkers(root, citations) {
+function decorateCitationMarkers(root, citations, images) {
   const citationByMarker = new Map(citations.map((citation) => [String(citation.marker), citation]));
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const textNodes = [];
@@ -404,6 +411,7 @@ function decorateCitationMarkers(root, citations) {
           citation.source_name || `Source ${match[1]}`,
           citation.content || "No chunk text was returned for this citation.",
           citation,
+          images,
         ));
         fragment.appendChild(marker);
       } else if (part) {
@@ -661,12 +669,17 @@ function createL2Panel(row) {
   };
 }
 
-function createL3Panel(row, followLatest) {
+function createL3Panel(row, followLatest, maxHops) {
   const panel = document.createElement("details");
   panel.className = "l3-research";
   panel.open = true;
   const heading = document.createElement("summary");
   heading.setAttribute("aria-live", "polite");
+  const status = document.createElement("span");
+  status.className = "l3-heading-status";
+  const hops = document.createElement("span");
+  hops.className = "l3-hops";
+  heading.append(status, hops);
   const content = document.createElement("div");
   content.className = "l3-progress";
   panel.append(heading, content);
@@ -675,27 +688,33 @@ function createL3Panel(row, followLatest) {
   const stages = document.createElement("ol");
   stages.className = "l3-stages";
   stages.setAttribute("aria-label", "Research stages");
-  const steps = ["Plan", "Search", "Assess", "Answer"].map((label) => {
+  const steps = ["Plan", "Retrieve"].map((label) => {
     const step = document.createElement("li");
     step.textContent = label;
     stages.appendChild(step);
     return step;
   });
-  const completedSteps = new Set();
   content.appendChild(stages);
 
   function setStage(index, message) {
-    if (heading.textContent !== message) {
-      const status = document.createElement("span");
-      status.className = "l3-status";
-      status.textContent = message;
-      heading.replaceChildren(status);
+    if (status.textContent !== message) {
+      const label = document.createElement("span");
+      label.className = "l3-status";
+      label.textContent = message;
+      status.replaceChildren(label);
     }
     steps.forEach((step, position) => {
-      step.classList.toggle("is-complete", completedSteps.has(position));
       if (position === index) step.setAttribute("aria-current", "step");
       else step.removeAttribute("aria-current");
     });
+  }
+
+  function showHopCount(count) {
+    const label = `Hops: ${count} / ${maxHops}`;
+    if (hops.textContent === label) return;
+    const value = document.createElement("span");
+    value.textContent = label;
+    hops.replaceChildren(value);
   }
 
   function createSection(title) {
@@ -733,29 +752,23 @@ function createL3Panel(row, followLatest) {
   const showQueries = createSection("Searches");
   const showRequirements = createSection("Open requirements");
   const showFacts = createSection("Facts");
-  let completedLayers = 0;
   let answering = false;
+  showHopCount(0);
   setStage(0, "L3 · Planning");
 
   return {
     update(event) {
       if (event.type === "graph_node") {
-        if (event.node === "planner") {
-          completedSteps.add(0);
-          setStage(0, "L3 · Plan ready");
-        } else if (event.node === "retrieve") {
-          completedSteps.add(1);
-          setStage(2, "L3 · Assessing evidence");
-        } else if (event.node === "assess") {
-          completedSteps.add(2);
-          setStage(2, "L3 · Evidence assessed");
+        if (event.node === "retrieve") {
+          setStage(0, "L3 · Reviewing evidence");
         }
       } else if (event.type === "graph_state") {
         const follow = followLatest?.();
-        completedLayers = event.hop_count;
+        maxHops = event.max_hops ?? maxHops;
+        showHopCount(event.hop_count);
         if (event.current_queries.length) {
           showQueries(event.current_queries);
-          setStage(1, `L3 · Searching layer ${completedLayers + 1}`);
+          setStage(1, "L3 · Retrieving");
         }
         showRequirements(event.requirements);
         showFacts(event.facts.map((fact) => fact.fact_description));
@@ -765,12 +778,10 @@ function createL3Panel(row, followLatest) {
     startAnswer() {
       if (answering) return;
       answering = true;
-      setStage(3, "L3 · Writing answer");
+      setStage(-1, "L3 · Writing answer");
     },
     finish() {
-      completedSteps.add(3);
-      const layers = completedLayers === 1 ? "layer" : "layers";
-      setStage(4, `L3 · Complete · ${completedLayers} ${layers}`);
+      setStage(-1, "L3 · Complete");
     },
     fail(message) {
       setStage(-1, `L3 · ${message}`);
@@ -907,8 +918,10 @@ async function submitPrompt(prompt) {
   if (!cleanPrompt || isStreaming) return;
 
   isStreaming = true;
+  const maxHops = chatMode === "l3" ? Number(elements.maxHops.value) : null;
   elements.modeButton.disabled = true;
   elements.thinking.disabled = true;
+  elements.maxHops.disabled = true;
   elements.empty?.remove();
   createMessage("user", cleanPrompt);
   elements.input.value = "";
@@ -925,7 +938,7 @@ async function submitPrompt(prompt) {
   if (chatMode === "l2") research = createL2Panel(row);
   if (chatMode === "l3") {
     row.classList.add("chat-row-l3");
-    research = createL3Panel(row, followL3Stream);
+    research = createL3Panel(row, followL3Stream, maxHops);
     bubble.hidden = true;
   }
   const thinking = elements.thinking.value;
@@ -951,6 +964,7 @@ async function submitPrompt(prompt) {
       mode: chatMode,
       thinking,
     };
+    if (maxHops !== null) body.max_hops = maxHops;
     const payload = await requestChatStream(body, research, reveal.append, reasoning?.append);
     reasoning?.finish(payload.reasoning);
     await reveal.finish();
@@ -973,6 +987,7 @@ async function submitPrompt(prompt) {
     isStreaming = false;
     elements.modeButton.disabled = false;
     elements.thinking.disabled = false;
+    elements.maxHops.disabled = false;
   }
 }
 
@@ -987,6 +1002,7 @@ elements.modeButton.addEventListener("click", () => {
   elements.modeButton.classList.toggle("active", chatMode !== "l1");
   elements.modeButton.setAttribute("aria-pressed", String(chatMode !== "l1"));
   elements.modeLabel.textContent = chatMode.toUpperCase();
+  elements.hopsControl.hidden = chatMode !== "l3";
   showToast(`${chatMode.toUpperCase()} mode enabled`);
 });
 

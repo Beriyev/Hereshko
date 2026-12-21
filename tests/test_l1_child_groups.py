@@ -30,13 +30,19 @@ class OrderedGroupsTests(unittest.TestCase):
         for response in responses:
             for obj in response.objects:
                 obj.properties["locations"] = "[]"
-        query.fetch_objects.side_effect = responses
-        result = service.get_ordered_children([child("a2", "a", 2), child("a1", "a", 1), child("b1", "b", 1)], "nb")
-        self.assertEqual([item.child_id for item in result], ["a1", "a2", "b1"])
-        self.assertEqual(query.fetch_objects.call_count, 2)
-        for call in query.fetch_objects.call_args_list:
-            self.assertIsNotNone(call.kwargs["sort"])
-            self.assertIsNotNone(call.kwargs["filters"])
+        for inputs in (
+            {"children": [child("a2", "a", 2), child("a1", "a", 1), child("b1", "b", 1)]},
+            {"parent_ids": ["a", "a", "b"], "limit": None},
+        ):
+            with self.subTest(inputs=inputs):
+                query.fetch_objects.reset_mock()
+                query.fetch_objects.side_effect = responses
+                result = service.get_ordered_children(notebook_id="nb", **inputs)
+                self.assertEqual([item.child_id for item in result], ["a1", "a2", "b1"])
+                self.assertEqual(query.fetch_objects.call_count, 2)
+                for call in query.fetch_objects.call_args_list:
+                    self.assertIsNotNone(call.kwargs["sort"])
+                    self.assertIsNotNone(call.kwargs["filters"])
 
     def test_unordered_legacy_children_require_reindexing(self):
         service = WeaviateService.__new__(WeaviateService)
@@ -45,24 +51,48 @@ class OrderedGroupsTests(unittest.TestCase):
         obj["locations"] = "[]"
         service.client.collections.get.return_value.query.fetch_objects.return_value.objects = [SimpleNamespace(properties=obj)]
         with self.assertRaisesRegex(RetrievalError, "reindex"):
-            service.get_ordered_children([child("a", "a", None)], "nb")
+            service.get_ordered_children([child("a", "a", None)], notebook_id="nb")
 
 
 class L1ChildTests(unittest.IsolatedAsyncioTestCase):
     async def test_l1_passes_ordered_children_to_answer(self):
-        ranked = [child("one", "a", 1)]
         ordered = [child("one", "a", 1), child("two", "a", 2)]
-        service = Mock()
-        service.retrieve_chunks.return_value = ranked
-        service.get_ordered_children.return_value = ordered
-        expected = ChatResponse(answer="answer", sources=[])
-        with patch.object(l1, "embed_query", new=AsyncMock(return_value=[0.1])), \
-             patch.object(l1, "rerank_chunks", new=AsyncMock(return_value=ranked)), \
-             patch.object(l1, "answer_l1", new=AsyncMock(return_value=expected)) as answer:
-            result = await l1.l1(ChatRequest(notebook_id="nb", query="question"), service)
-        self.assertIs(result, expected)
-        self.assertEqual(answer.await_args.kwargs["chunks"], ordered)
-        service.get_ordered_children.assert_called_once_with(ranked, notebook_id="nb", limit=3)
+        service = Mock(spec=WeaviateService)
+        service.retrieve_l1_chunks.return_value = ordered
+        expected = {"type": "done", "response": ChatResponse(answer="answer", sources=[]).model_dump()}
+
+        async def answer_stream():
+            yield expected
+
+        request = ChatRequest(notebook_id="nb", query="question", session_id="session")
+        with (
+            patch.object(l1, "resolve", new=AsyncMock(return_value="resolved question")),
+            patch.object(l1, "embed_query", new=AsyncMock(return_value=[0.1])) as embed,
+            patch.object(l1, "answer_l1", return_value=answer_stream()) as answer,
+        ):
+            events = [event async for event in l1.l1(request, service)]
+
+        self.assertEqual(events, [expected])
+        embed.assert_awaited_once_with("resolved question")
+        service.retrieve_l1_chunks.assert_awaited_once_with(
+            query="resolved question", notebook_id="nb", embedding=[0.1],
+        )
+        answer.assert_called_once_with(
+            notebook_id="nb", session_id="session", query="resolved question",
+            chunks=ordered, thinking="off",
+        )
+
+    async def test_l1_empty_retrieval_keeps_error_behavior(self):
+        service = Mock(spec=WeaviateService)
+        service.retrieve_l1_chunks.return_value = []
+        request = ChatRequest(notebook_id="nb", query="question")
+        with (
+            patch.object(l1, "embed_query", new=AsyncMock(return_value=[0.1])),
+            patch.object(l1, "answer_l1") as answer,
+            self.assertRaises(RetrievalError),
+        ):
+            await anext(l1.l1(request, service))
+        answer.assert_not_called()
 
     async def test_citation_uses_child_id_and_locations(self):
         chunk = child("child-id", "parent-id", 1)

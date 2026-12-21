@@ -8,7 +8,7 @@
       content="Hereshko — a local-first study and research workspace."
     />
     <title>Hereshko — Study & Research</title>
-    <link rel="stylesheet" href="styles.css?v=34" />
+    <link rel="stylesheet" href="styles.css?v=37" />
     <link rel="stylesheet" href="testweaver.css?v=7" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />
   </head>
@@ -122,7 +122,7 @@
           </div>
           <strong id="sourcePreviewTitle">Source excerpt</strong>
           <div class="source-preview-metadata" id="sourcePreviewMetadata" hidden></div>
-          <p id="sourcePreviewText">Click a citation to inspect its excerpt.</p>
+          <div class="source-preview-text" id="sourcePreviewText" tabindex="0" role="region" aria-labelledby="sourcePreviewTitle"></div>
         </section>
 
         <section class="center-stage">
@@ -162,6 +162,21 @@
               </button>
               <textarea id="chatInput" rows="1" placeholder="Ask your notebook anything…"></textarea>
               <div class="composer-actions">
+                <label class="composer-hops" id="chatHopsControl" hidden>
+                  Max hops
+                  <select id="chatMaxHops">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="5" selected>5</option>
+                    <option value="6">6</option>
+                    <option value="7">7</option>
+                    <option value="8">8</option>
+                    <option value="9">9</option>
+                    <option value="10">10</option>
+                  </select>
+                </label>
                 <button type="button" class="composer-thinking" id="chatThinking" value="off" aria-label="Thinking level: No Thinking. Click to change." title="Change thinking level">
                   <span id="thinkingLabel">No Thinking</span>
                 </button>
@@ -426,7 +441,7 @@
     <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/contrib/auto-render.min.js"></script>
-    <script defer src="app.js?v=32"></script>
+    <script defer src="app.js?v=34"></script>
     <script defer src="testweaver.js?v=2"></script>
   </body>
 </html>

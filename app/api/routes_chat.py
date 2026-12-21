@@ -9,7 +9,7 @@ from app.core.exceptions import ChatError, RetrievalError
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.l3_state import LayerState
 from app.services.rag.l1 import l1
-from app.services.rag.l3 import build_graph, finalize
+from app.services.rag.l3 import build_graph, finalize, planner_conditionality
 from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
 from app.storage.persistence import document_directory
@@ -104,13 +104,14 @@ async def chat_l3(
 
     query = request.query
     if request.session_id:
-        query = await resolve(request.notebook_id, request.session_id, query)
+        query = await resolve(request.notebook_id, request.session_id, query, disable_reasoning=True)
 
     state = LayerState(
         query=query,
         structured_summary=await asyncio.to_thread(load_notebook_summaries, request.notebook_id),
         notebook_id=request.notebook_id,
         session_id=request.session_id,
+        max_hops=request.max_hops,
     )
 
     graph = build_graph(weaviate_service=weaviate_service)
@@ -125,8 +126,10 @@ async def chat_l3(
                 final_state = LayerState.model_validate(data)
                 snapshot = final_state.model_dump(
                     mode="json",
-                    include={"hop_count", "current_queries", "requirements", "facts"}
+                    include={"hop_count", "max_hops", "current_queries", "requirements", "facts", "is_satisfied"},
                 )
+                if planner_conditionality(final_state) != "retrieve":
+                    snapshot["current_queries"] = []
                 yield json.dumps({"type":"graph_state",**snapshot}) + "\n"
 
         stream = finalize(state=final_state,weaviate_service=weaviate_service,thinking=request.thinking or "off")

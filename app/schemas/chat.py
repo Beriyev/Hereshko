@@ -9,6 +9,7 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     mode: Literal["l1", "l2", "l3"] = "l1"
     thinking: Literal["off","low","medium","high"] | None = "off"
+    max_hops: int = Field(default=5, ge=1, le=10)
 
 class Citation(BaseModel):
     marker: int

@@ -4,6 +4,7 @@ from app.clients.openrouter_client import async_openrouter_client
 from app.config import settings
 from app.core.exceptions import RetrievalError
 from app.schemas.chat import ChatRequest, QueryList
+from app.services.rag.embeddings import embed_query
 from app.services.rag.llm import answer_l1
 from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
@@ -120,16 +121,30 @@ async def l2(session_id: str | None, request: ChatRequest, weaviate_service: Wea
 
     answer_chunks = []
     seen_child_ids = set()
+    semaphore = asyncio.Semaphore(6)
 
-    for index, query in enumerate(decomposed_queries.queries):
+    async def retrieve(query: str):
+        async with semaphore:
+            try:
+                embedding = await embed_query(query)
+                return await weaviate_service.retrieve_l1_chunks(
+                    query=query, notebook_id=request.notebook_id, embedding=embedding,
+                )
+            except RetrievalError as error:
+                if str(error) != "No chunks being passed to the reranker.":
+                    raise
+                return []
+
+    for index in range(len(decomposed_queries.queries)):
         yield {"type": "retrieving", "index": index}
-        try:
-            retrieved_chunks = await weaviate_service.retrieve_l1_chunks(query=query, notebook_id=request.notebook_id)
-        except RetrievalError as error:
-            if str(error) != "No chunks being passed to the reranker.":
-                raise
-            retrieved_chunks = []
 
+    results = await asyncio.gather(
+        *(retrieve(query) for query in decomposed_queries.queries),
+        return_exceptions=True,
+    )
+    for index, retrieved_chunks in enumerate(results):
+        if isinstance(retrieved_chunks, BaseException):
+            raise retrieved_chunks
         for chunk in retrieved_chunks:
             if chunk.child_id in seen_child_ids:
                 continue

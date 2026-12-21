@@ -1,9 +1,7 @@
-import asyncio
-
+from app.core.exceptions import RetrievalError
 from app.schemas.chat import ChatRequest
 from app.services.rag.embeddings import embed_query
 from app.services.rag.llm import answer_l1
-from app.services.rag.reranker import rerank_chunks
 from app.services.rag.resolver import resolve
 from app.services.rag.weaviate_service import WeaviateService
 
@@ -16,30 +14,13 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGe
         query = await resolve(request.notebook_id, request.session_id, query)
     embedded_query = await embed_query(query)
 
-    retrieved_chunks = await asyncio.to_thread(
-        weaviate_service.retrieve_chunks,
+    children = await weaviate_service.retrieve_l1_chunks(
         query=query,
-        embeddings=embedded_query,
         notebook_id=request.notebook_id,
-        limit=30,
+        embedding=embedded_query,
     )
-
-    condensed_children = []
-
-    parent_count_map = {}
-
-    for chunk in retrieved_chunks:
-        count = parent_count_map.get(chunk.parent_id,0)
-        if count < 3:
-            condensed_children.append(chunk)
-            parent_count_map[chunk.parent_id] = count+1
-
-    reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
-
-    children = await asyncio.to_thread(
-        weaviate_service.get_ordered_children, reranked_children,
-        notebook_id=request.notebook_id, limit=3,
-    )
+    if not children:
+        raise RetrievalError("No chunks retrieved for L1.")
 
     stream = answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=query,chunks=children,thinking=request.thinking if request.thinking else "off")
 

@@ -65,7 +65,7 @@ def get_history(notebook_id: str, session_id: str) -> str:
     message_history = "\n".join(combined_messages)
     return summary_history + "\n" + message_history
 
-async def resolve(notebook_id: str, session_id: str, message: str) -> str:
+async def resolve(notebook_id: str, session_id: str, message: str, *, disable_reasoning: bool = False) -> str:
     history = await asyncio.to_thread(get_history, notebook_id, session_id)
     if history.strip() == "":
         return message
@@ -80,12 +80,14 @@ async def resolve(notebook_id: str, session_id: str, message: str) -> str:
             "content" : message
         }
     ]
+    extra_body: dict[str, str | dict[str, bool]] = {"session_id": f"{session_id}_resolver"}
+    if disable_reasoning:
+        extra_body["reasoning"] = {"enabled": False}
+
     completion = await client.chat.completions.create(
         messages=messages,
         model = settings.openrouter_chat_model,
-        extra_body={
-            "session_id" : f"{session_id}_resolver"
-        }
+        extra_body=extra_body,
     )
     if not completion.choices:
         return message

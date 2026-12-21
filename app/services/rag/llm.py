@@ -137,7 +137,13 @@ async def answer_l1(
     chunk_texts = []
     for number, chunk in enumerate(chunks, start=1):
         numbered_chunks[number] = chunk
-        chunk_texts.append(f"Source {number}: {chunk.source_name}\n{chunk.content}")
+        locations = [location.model_dump(exclude_none=True) for location in chunk.locations]
+        metadata_block = (
+            f"Source {number}: {chunk.source_name}\n"
+            f"Source type: {chunk.source_type.value}\n"
+            f"Locations: {json.dumps(locations)}"
+        )
+        chunk_texts.append(f"{metadata_block}\n{chunk.content}")
 
     image_map = {}
 

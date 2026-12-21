@@ -152,18 +152,16 @@ class WeaviateService:
 
     async def retrieve_l1_chunks(
         self, query: str, notebook_id: str, seen_parent_ids: list[str] | None = None,
-        parent_limit: int = 3,
+        parent_limit: int = 3, *, embedding: list[float],
     ) -> list[ChildChunk]: #copy pasted from l1
-        from app.services.rag.embeddings import embed_query
         from app.services.rag.reranker import rerank_chunks
 
         weaviate_service = self
-        embedded_query = await embed_query(query)
 
         retrieved_chunks = await asyncio.to_thread(
             weaviate_service.retrieve_chunks,
             query=query,
-            embeddings=embedded_query,
+            embeddings=embedding,
             notebook_id=notebook_id,
             limit=30,
             seen_parent_ids=seen_parent_ids,
@@ -279,10 +277,21 @@ class WeaviateService:
 
         return parent_chunk_list
 
-    def get_ordered_children(self, children: list[ChildChunk], notebook_id: str, limit: int = 3) -> list[ChildChunk]:
-        if limit <= 0:
-            return []
-        parent_ids = list(dict.fromkeys(child.parent_id for child in children))[:limit]
+    def get_ordered_children(
+        self,
+        children: list[ChildChunk] | None = None,
+        *,
+        notebook_id: str,
+        parent_ids: list[str] | None = None,
+        limit: int | None = 3,
+    ) -> list[ChildChunk]:
+        if (children is None) == (parent_ids is None):
+            raise ValueError("Pass either children or parent_ids.")
+        if children is not None:
+            parent_ids = [child.parent_id for child in children]
+        parent_ids = list(dict.fromkeys(parent_ids or []))
+        if limit is not None:
+            parent_ids = parent_ids[:max(0, limit)]
         if not parent_ids:
             return []
         collection = self.client.collections.get("ChildChunks")

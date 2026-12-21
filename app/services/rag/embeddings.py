@@ -17,7 +17,7 @@ def _get_client() -> httpx.AsyncClient:
                 "Content-Type": "application/json",
             },
             http2=True,
-            timeout=httpx.Timeout(15.0, connect=5.0),
+            timeout=httpx.Timeout(15.0, connect=5.0, read=30.0),
             limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
         )
     return _openrouter_embeddings_client
