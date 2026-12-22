@@ -157,7 +157,14 @@ async def l2(session_id: str | None, request: ChatRequest, weaviate_service: Wea
 
     query = resolved_query + "\n\nInformation needed:\n" + "\n".join(decomposed_queries.queries)
 
-    stream = answer_l1(notebook_id=request.notebook_id,session_id=session_id,query=query,chunks=answer_chunks,thinking=request.thinking if request.thinking else "off")
+    stream = answer_l1(
+        notebook_id=request.notebook_id,
+        session_id=session_id,
+        query=query,
+        chunks=answer_chunks,
+        thinking=request.thinking or "off",
+        web=request.web,
+    )
 
     try:
         async for event in stream:

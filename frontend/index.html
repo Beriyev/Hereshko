@@ -169,7 +169,7 @@
 
           <div class="composer-wrap">
             <form class="composer" id="chatForm">
-              <button type="button" class="mode-button composer-mode" id="modeButton" aria-pressed="false" title="Switch between L1, L2, and L3">
+              <button type="button" class="mode-button composer-mode" id="modeButton" aria-pressed="false" title="Switch between L0, L1, L2, and L3">
                 <i></i><span id="modeLabel">L1</span>
               </button>
               <textarea id="chatInput" rows="1" placeholder="Ask your notebook anything…"></textarea>
@@ -204,6 +204,13 @@
                     <option value="10">10</option>
                   </select>
                 </label>
+                <div class="composer-web">
+                  <span id="chatWebLabel">Web Search</span>
+                  <fieldset class="composer-web-options" id="chatWeb" aria-labelledby="chatWebLabel">
+                    <label><input type="radio" name="web" value="yes" /><span>Yes</span></label>
+                    <label><input type="radio" name="web" value="no" checked /><span>No</span></label>
+                  </fieldset>
+                </div>
                 <button type="button" class="composer-thinking" id="chatThinking" value="off" aria-label="Thinking level: No Thinking. Click to change." title="Change thinking level">
                   <span id="thinkingLabel">No Thinking</span>
                 </button>
@@ -239,8 +246,7 @@
               <span class="tool-icon amber">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M11 7.3 7 15.7M13 7.3l4 8.4M8.5 18h7" /></svg>
               </span>
-              <span><strong>Graphweaver</strong><small>Explore your sources</small></span>
-              <em>map</em>
+              <span><strong>Mapweaver</strong><small>Explore your sources</small></span>
             </button>
             <button class="tool-card" id="chapterSummariesButton" type="button" aria-haspopup="dialog">
               <span class="tool-icon blue">
@@ -322,13 +328,14 @@
 
         <div class="mindmap-body">
           <div class="map-canvas">
-            <div class="map-toolbar">
+            <form class="map-toolbar" id="mindMapForm">
               <div class="map-topic-input">
                 <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg>
                 <select id="mindMapSource" aria-label="Source for mind map"><option value="">Choose a source</option></select>
               </div>
-              <button id="generateMap">Generate map</button>
-            </div>
+              <input type="text" id="mindMapQuery" aria-label="Query (optional)" placeholder="Query (optional)" />
+              <button type="submit" id="generateMap">Generate map</button>
+            </form>
             <div class="map-hint" id="mapHint" role="status">Choose a source to explore its ideas.</div>
             <div class="map-viewport" id="mapViewport" tabindex="0" aria-label="Mind map. Scroll or drag to move. Control or Command plus scrollwheel to zoom.">
               <div class="map-surface" id="mapSurface"><div id="map" class="mindmap-tree"></div></div>

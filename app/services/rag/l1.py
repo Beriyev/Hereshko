@@ -19,10 +19,17 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGe
         notebook_id=request.notebook_id,
         embedding=embedded_query,
     )
-    if not children:
+    if not children and not request.web:
         raise RetrievalError("No chunks retrieved for L1.")
 
-    stream = answer_l1(notebook_id=request.notebook_id,session_id=request.session_id,query=query,chunks=children,thinking=request.thinking if request.thinking else "off")
+    stream = answer_l1(
+        notebook_id=request.notebook_id,
+        session_id=request.session_id,
+        query=query,
+        chunks=children,
+        thinking=request.thinking or "off",
+        web=request.web,
+    )
 
     try:
         async for event in stream:

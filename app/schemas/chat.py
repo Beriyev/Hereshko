@@ -7,7 +7,8 @@ class ChatRequest(BaseModel):
     notebook_id: str
     query: str
     session_id: str | None = None
-    mode: Literal["l1", "l2", "l3"] = "l1"
+    mode: Literal["l0", "l1", "l2", "l3"] = "l1"
+    web: bool = False
     thinking: Literal["off","low","medium","high"] | None = "off"
     max_queries: int = Field(default=6, ge=1, le=10)
     max_hops: int = Field(default=5, ge=1, le=10)

@@ -18,15 +18,15 @@ Then open `http://localhost:4173`.
 - YouTube source ingestion backed by `/ingest/youtube`
 - Notebook selection with search, sorting, animated cards, create, and rename
 - Auto-resizing chat composer
-- L1 chat and streaming L2 questions/answers from `/chat/l1` and `/chat/l2`
+- L0 direct chat from the resolved question, L1 notebook chat, and L2 and L3 research modes
 - Citation cards returned by the chat API
 - Animated summary refresh
-- GraphWeaver mind maps generated from a selected notebook source, with top-down branches, expand/collapse controls, zoom, and drag-to-pan
+- Mapweaver mind maps generated from saved section summaries, with an optional query, top-down branches, expand/collapse controls, zoom, and drag-to-pan
 - Mind-map prompts that can be sent back into the chat
 - Animated map reveals and branch movement; scrollwheel navigation, Ctrl/Command + wheel zoom, and dragging from the canvas or a node
 - Testweaver source selection, 1–10 objective MCQs, and 1–3 subjective questions
 - Answer progress, scores out of 10, MCQ explanations, and subjective improvement points with expected answers
-- Testweaver styling aligned with Graphweaver: serif headings, compact text, monochrome controls, and colored difficulty badges
+- Testweaver styling aligned with Mapweaver, with serif headings, compact text, monochrome controls, and colored difficulty badges
 - Animated Testweaver modal, button presses, three loading dots, staggered question slides, selection states, and feedback; reduced-motion support
 - Responsive desktop, tablet, and mobile layouts
 
@@ -36,10 +36,16 @@ The client expects the API at `http://localhost:8000`. Opening the root redirect
 to `notebooks.html`, which lists notebooks from `GET /notebooks`. Creating uses
 `POST /notebooks`; renaming uses `PATCH /notebooks/{notebook_id}`. Selecting a card
 opens `index.html?notebook_id=...` with that notebook's sources and chat.
-GraphWeaver sends `POST /notebooks/{notebook_id}/mindmap` with a JSON `document_id`
-and displays the returned nodes. Generated maps are cached in the current browser
-session until the page reloads; Regenerate requests a fresh map. The selected
-source must have persisted extracted content on the backend.
+
+The composer streams answers from `/chat/l0`, `/chat/l1`, `/chat/l2`, or `/chat/l3`
+according to the selected mode. L0 sends the resolved question to the answer model
+without notebook retrieval.
+
+Mapweaver sends `POST /notebooks/{notebook_id}/mindmap` with `document_id` and an
+optional `query`. Generate section summaries for the source first. A blank query
+produces an overview, and a query focuses the resulting map. The page caches maps
+by source and query until reload. **Regenerate** requests a fresh map.
+
 The workspace's top-left Hereshko link returns to the selection page.
 
 Testweaver calls `POST /testweaver/objective/generate` or

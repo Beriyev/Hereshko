@@ -1,4 +1,5 @@
 import asyncio
+from json import JSONDecodeError
 
 from fastapi import APIRouter, HTTPException
 from openai import APIConnectionError, APIStatusError, APITimeoutError
@@ -6,7 +7,7 @@ from pydantic import ValidationError
 
 from app.core.exceptions import HereshkoError
 from app.schemas.graphweaver import MindMap, MindMapRequest
-from app.services.graphweaver.generator import generate_mindmap
+from app.services.graphweaver.generator import MindMapSummariesRequired, generate_mindmap
 from app.storage.database import get_notebook, list_sources
 
 router = APIRouter()
@@ -33,16 +34,14 @@ async def create_mindmap(notebook_id: str, request: MindMapRequest) -> dict:
     try:
         return await asyncio.to_thread(
             generate_mindmap,
-            document_id=request.document_id
+            document_id=request.document_id,
+            query=request.query,
         )
-    except FileNotFoundError as error:
-        raise HTTPException(
-            status_code=409,
-            detail="This source has no saved extracted content. Upload the file again, or add the website/video again, then select the new source to generate its map.",
-        ) from error
+    except MindMapSummariesRequired as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except APIStatusError as error:
         messages = {
-            400: "OpenRouter rejected the request. Check the configured model and document size.",
+            400: "OpenRouter rejected the request. Check the configured model and summary size.",
             401: "OpenRouter authentication failed. Check OPENROUTER_API_KEY on the backend.",
             402: "OpenRouter has insufficient credits. Check the account balance.",
             403: "OpenRouter access was denied. Check the API key and model access.",
@@ -62,10 +61,10 @@ async def create_mindmap(notebook_id: str, request: MindMapRequest) -> dict:
             status_code=503,
             detail="Could not connect to OpenRouter. Check the backend's internet connection and try again.",
         ) from error
-    except ValidationError as error:
+    except (JSONDecodeError, ValidationError) as error:
         raise HTTPException(
             status_code=422,
-            detail="The saved document or generated map has an invalid format. Re-upload the source or regenerate the map.",
+            detail="The saved summaries or generated map have an invalid format. Regenerate the source summaries or try generating the map again.",
         ) from error
     except HereshkoError as error:
         raise HTTPException(

@@ -226,7 +226,7 @@ def build_graph(weaviate_service: WeaviateService):
 
     return graph.compile()
 
-async def finalize(state: LayerState, weaviate_service: WeaviateService, thinking: str = "off"):
+async def finalize(state: LayerState, weaviate_service: WeaviateService, thinking: str = "off", web: bool = False):
     parent_ids = []
     for fact in state.facts:
         parent_id = state.parent_map.get(fact.parent_id)
@@ -246,6 +246,7 @@ async def finalize(state: LayerState, weaviate_service: WeaviateService, thinkin
         chunks=children,
         thinking=thinking,
         unresolved_requirements=state.requirements,
+        web=web,
     )
     try:
         async for event in stream:

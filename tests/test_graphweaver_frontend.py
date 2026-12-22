@@ -74,7 +74,9 @@ async def main():
                 if state["fail"]:
                     await route.fulfill(status=500, json={"detail": "Sample generation error"})
                     return
-                payload = {"nodes": NODES}
+                query = requests[-1].get("query")
+                nodes = [{**NODES[0], "title": query}, *NODES[1:]] if query else NODES
+                payload = {"nodes": nodes}
             elif url.path.endswith("/sources"):
                 payload = {"sources": sources}
             elif url.path.endswith("/summaries"):
@@ -288,7 +290,28 @@ async def main():
         toolbar = await page.locator(".map-toolbar").bounding_box()
         assert toolbar["x"] >= 0 and toolbar["x"] + toolbar["width"] <= 375, "Mobile toolbar overflows"
         await expect(page.locator("#generateMap")).to_be_visible()
+        query = page.get_by_role("textbox", name="Query (optional)")
+        root_label = page.locator(".map-root-card .map-node-label")
+        await expect(query).to_be_in_viewport()
+        await query.fill("  How does evaporation work?  ")
+        await expect(root_label).to_have_count(0)
+        await query.press("Enter")
+        await expect(root_label).to_have_text("How does evaporation work?")
+        assert requests[-1] == {"document_id": "doc-1", "query": "How does evaporation work?"}
         await page.set_viewport_size({"width": 1440, "height": 1000})
+        await query.fill("How does precipitation form?")
+        await page.locator("#regenerateMap").click()
+        await expect(root_label).to_have_text("How does precipitation form?")
+        assert requests[-1] == {"document_id": "doc-1", "query": "How does precipitation form?"}
+        await query.fill("How does evaporation work?")
+        await expect(root_label).to_have_text("How does evaporation work?")
+        await page.locator("#mindMapSource").select_option("doc-2")
+        await expect(root_label).to_have_count(0)
+        await page.locator("#mindMapSource").select_option("doc-1")
+        await expect(root_label).to_have_text("How does evaporation work?")
+        await query.fill("  ")
+        await expect(root_label).to_have_text("The Water Cycle")
+        assert len(requests) == 6, "Switching between cached maps must not make another request"
         state["empty"] = True
         await page.reload()
         await page.locator("#graphweaverButton").click()

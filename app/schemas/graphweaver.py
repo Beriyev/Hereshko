@@ -11,3 +11,4 @@ class MindMap(BaseModel):
 
 class MindMapRequest(BaseModel):
     document_id: str
+    query: str | None = None

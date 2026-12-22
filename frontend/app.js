@@ -18,6 +18,7 @@ let mapZoomTarget = 1;
 const elements = {
   form: document.getElementById("chatForm"),
   input: document.getElementById("chatInput"),
+  web: document.getElementById("chatWeb"),
   thinking: document.getElementById("chatThinking"),
   thinkingLabel: document.getElementById("thinkingLabel"),
   hopsControl: document.getElementById("chatHopsControl"),
@@ -46,6 +47,7 @@ const elements = {
   scroll: document.getElementById("centerScroll"),
   modal: document.getElementById("mindMapModal"),
   map: document.getElementById("map"),
+  mapQuery: document.getElementById("mindMapQuery"),
   prompt: document.getElementById("mindMapPrompt"),
   selectedConcept: document.getElementById("selectedConcept"),
   conceptDescription: document.getElementById("conceptDescription"),
@@ -920,8 +922,10 @@ async function submitPrompt(prompt) {
   if (!cleanPrompt || isStreaming) return;
 
   isStreaming = true;
+  const web = elements.form.elements.web.value === "yes";
   const maxHops = chatMode === "l3" ? Number(elements.maxHops.value) : null;
   elements.modeButton.disabled = true;
+  elements.web.disabled = true;
   elements.thinking.disabled = true;
   elements.maxHops.disabled = true;
   elements.maxQueries.disabled = true;
@@ -965,6 +969,7 @@ async function submitPrompt(prompt) {
       query: cleanPrompt,
       session_id: sessionId,
       mode: chatMode,
+      web,
       thinking,
     };
     if (maxHops !== null) body.max_hops = maxHops;
@@ -990,6 +995,7 @@ async function submitPrompt(prompt) {
   } finally {
     isStreaming = false;
     elements.modeButton.disabled = false;
+    elements.web.disabled = false;
     elements.thinking.disabled = false;
     elements.maxHops.disabled = false;
     elements.maxQueries.disabled = false;
@@ -1002,11 +1008,12 @@ elements.form.addEventListener("submit", (event) => {
 });
 
 elements.modeButton.addEventListener("click", () => {
-  const modes = ["l1", "l2", "l3"];
+  const modes = ["l0", "l1", "l2", "l3"];
   chatMode = modes[(modes.indexOf(chatMode) + 1) % modes.length];
   elements.modeButton.classList.toggle("active", chatMode !== "l1");
   elements.modeButton.setAttribute("aria-pressed", String(chatMode !== "l1"));
   elements.modeLabel.textContent = chatMode.toUpperCase();
+  elements.input.placeholder = chatMode === "l0" ? "Ask a question…" : "Ask your notebook anything…";
   elements.hopsControl.hidden = chatMode !== "l3";
   elements.queriesControl.hidden = chatMode !== "l2";
   showToast(`${chatMode.toUpperCase()} mode enabled`);
@@ -1427,6 +1434,7 @@ function setMindMapBusy(busy) {
   mindMapBusy = busy;
   const select = document.getElementById("mindMapSource");
   select.disabled = busy || !mindMapSources.length;
+  elements.mapQuery.disabled = busy || !mindMapSources.length;
   document.getElementById("generateMap").disabled = busy || !mindMapSources.length;
   document.getElementById("generateMap").textContent = busy ? "Generating…" : "Generate map";
   document.getElementById("regenerateMap").disabled = busy || !mindMapSources.length;
@@ -1435,7 +1443,7 @@ function setMindMapBusy(busy) {
 
 function showSelectedMindMap() {
   const sourceId = document.getElementById("mindMapSource").value;
-  const cached = mindMapCache.get(sourceId);
+  const cached = mindMapCache.get(sourceId)?.get(elements.mapQuery.value.trim());
   document.getElementById("mapHint").textContent = "Expand with + · Drag to pan · Scroll to move · Ctrl/⌘ + wheel to zoom";
   if (cached) renderMindMap(cached);
   else showMapMessage(mindMapSources.length ? "Break your sources down." : "Your map starts with a source",
@@ -1445,6 +1453,9 @@ function showSelectedMindMap() {
 async function generateSelectedMindMap() {
   const sourceId = document.getElementById("mindMapSource").value;
   if (mindMapBusy || !sourceId) return;
+  const query = elements.mapQuery.value.trim();
+  const request = { document_id: sourceId };
+  if (query) request.query = query;
   setMindMapBusy(true);
   showMapMessage("Connecting the ideas", "Building a mind map from your selected source…", true);
   document.getElementById("mapHint").textContent = "";
@@ -1452,11 +1463,12 @@ async function generateSelectedMindMap() {
     const payload = await apiRequest(`/notebooks/${notebookId}/mindmap`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ document_id: sourceId }),
+      body: JSON.stringify(request),
     });
     const root = mindMapTree(payload.nodes);
     if (!mindMapSources.some((source) => source.document_id === sourceId)) return;
-    mindMapCache.set(sourceId, root);
+    if (!mindMapCache.has(sourceId)) mindMapCache.set(sourceId, new Map());
+    mindMapCache.get(sourceId).set(query, root);
     if (document.getElementById("mindMapSource").value === sourceId) {
       renderMindMap(root);
       document.getElementById("mapHint").textContent = `${payload.nodes.length} concepts · Expand with + · Drag to pan · Ctrl/⌘ + wheel to zoom`;
@@ -1663,9 +1675,13 @@ generateChapterSummaries.addEventListener("click", () => showChapterSummaries(tr
 chapterSource.addEventListener("change", () => showChapterSummaries());
 chapterDialog.addEventListener("close", () => chapterRequest?.abort());
 
-document.getElementById("generateMap").addEventListener("click", generateSelectedMindMap);
+document.getElementById("mindMapForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  generateSelectedMindMap();
+});
 document.getElementById("regenerateMap").addEventListener("click", generateSelectedMindMap);
 document.getElementById("mindMapSource").addEventListener("change", showSelectedMindMap);
+elements.mapQuery.addEventListener("input", showSelectedMindMap);
 document.getElementById("mapZoomOut").addEventListener("click", () => animateMapZoom((mapZoomFrame === null ? mapZoom : mapZoomTarget) - 0.1));
 document.getElementById("mapZoomIn").addEventListener("click", () => animateMapZoom((mapZoomFrame === null ? mapZoom : mapZoomTarget) + 0.1));
 document.getElementById("mapFit").addEventListener("click", fitMindMap);

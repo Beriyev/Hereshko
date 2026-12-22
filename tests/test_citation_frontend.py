@@ -34,7 +34,11 @@ async def main():
                 path = FRONTEND / url.path.lstrip("/")
                 await route.fulfill(path=str(path)) if path.is_file() else await route.fulfill(status=404)
             elif url.hostname == "localhost":
-                if url.path.endswith("/chat/l1"):
+                if url.path.endswith("/chat/l0"):
+                    await route.fulfill(content_type="application/x-ndjson", body=json.dumps({
+                        "type": "done", "response": {"answer": "Direct answer", "sources": []},
+                    }) + "\n")
+                elif url.path.endswith("/chat/l1"):
                     answer = (
                         f"A fact ||[1]|| |image|{SOURCE_ID}:{BLOCK_ID}|/image| and another ||[2]||.\n\n"
                         f"|image|{'b' * 32}:{BLOCK_ID}|/image|"
@@ -87,15 +91,25 @@ async def main():
                 }));
             };
         }""")
+        web = page.get_by_role("group", name="Web Search")
+        web_yes = web.get_by_role("radio", name="Yes")
+        web_no = web.get_by_role("radio", name="No")
+        await expect(web_no).to_be_checked()
+        await web_no.press("ArrowLeft")
+        await expect(web_yes).to_be_checked()
         await page.locator("#chatInput").fill("Question")
-        await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
+        async with page.expect_request(lambda request: request.url.endswith("/chat/l1")) as sent:
+            await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
+        assert (await sent.value).post_data_json["web"] is True
+        await expect(web_yes).to_be_disabled()
         bubble = page.locator(".chat-row.assistant .message-bubble")
         await expect(bubble).to_contain_text("A fact ||[1]||")
-        await expect(bubble).to_have_css("animation-name", "fadeUp")
+        await expect(bubble).to_have_css("animation-name", "chatSlideUp")
         await expect(bubble.locator(".citation-marker")).to_have_count(0)
         await page.emulate_media(reduced_motion="reduce")
         await expect(bubble).to_have_css("animation-name", "none")
         await page.evaluate("window.finishChatFixture()")
+        await expect(web_yes).to_be_enabled()
         images = page.locator(".chat-row.assistant .chat-source-image")
         await expect(images).to_have_count(1)
         await expect(images).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")
@@ -160,6 +174,7 @@ async def main():
         await expect(page.locator("#sourcePreviewMetadata")).to_have_text("DOCX · Paragraph 2")
 
         await page.set_viewport_size({"width": 390, "height": 844})
+        await expect(web).to_be_in_viewport()
         await expect(page.locator("#sourcePreview")).to_be_visible()
         await page.evaluate("""() => showBottomPanel('Slides', 'Slide excerpt', {source_type: 'pptx', slide_number: 4})""")
         await expect(page.locator("#sourcePreviewMetadata")).to_have_text("PPTX · Slide 4")
@@ -179,6 +194,18 @@ async def main():
         await expect(markdown_image).to_have_attribute("src", f"http://localhost:8000{IMAGE_PATH}")
         await markdown_image.scroll_into_view_if_needed()
         await page.wait_for_function("document.querySelector('#markdown-image-test img')?.naturalWidth === 1")
+        await page.reload()
+        mode = page.locator("#modeButton")
+        for label in ("L2", "L3", "L0"):
+            await mode.click()
+            await expect(mode).to_have_text(label)
+        await web_no.check()
+        await page.locator("#chatInput").fill("Direct question")
+        async with page.expect_request(lambda request: request.url.endswith("/chat/l0")) as sent:
+            await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
+        body = (await sent.value).post_data_json
+        assert body["mode"] == "l0" and body["web"] is False
+        await expect(page.locator(".chat-row.assistant .message-bubble")).to_have_text("Direct answer")
         assert not requested_placeholders, requested_placeholders
         assert not errors, errors
         await browser.close()

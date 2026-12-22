@@ -41,7 +41,7 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 1. Create or open a notebook at [localhost:4173](http://localhost:4173).
 2. Upload a file or paste a web page URL and choose **Scrape site**. Set **OCR** to **Yes** before uploading a scanned PDF. The default is **No**.
 3. Wait for indexing, then use **Deep Summary** beside the upload area. Choose a source and click **Generate summaries** to build its study guide and describe eligible figures. Generation runs on demand after ingestion.
-4. Ask a question in **L1**, or use the mode button beside the chat input to switch to **L2** or **L3**. L2 has a **Max queries** setting, and L3 has a **Max hops** setting. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its saved description.
+4. Ask a question in **L1**, the default mode for notebook retrieval. Use the mode button beside the chat input to switch to **L0** for a direct answer, **L2** for multiple searches, or **L3** for iterative research. L2 has a **Max queries** setting, and L3 has a **Max hops** setting. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its saved description.
 5. Use **Studio** to study a single source, or refresh the notebook overview for an introduction based on saved source previews.
 
 | Source | What Hereshko extracts |
@@ -59,10 +59,10 @@ Web scraping supports individual pages. Site crawling and YouTube ingestion are 
 - **Source summaries** opens the same guide as **Deep Summary**. Select a section to read its summary and see the corresponding character range in the original extraction. Older guides may show token ranges.
 - **Formulae sheet** displays formulas and inequalities from the saved guide, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX.
 - **Procedures** displays the ordered steps extracted from the same guide. Generating or regenerating the guide updates all three views.
-- **GraphWeaver** generates an interactive mind map from the selected source. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
+- **Mapweaver** generates an interactive mind map from the selected source's saved section summaries. Leave **Query** blank for an overview or enter a question to give the relevant branches more detail. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
 - **TestWeaver** generates multiple-choice practice from a selected source. Check your answers to see scores and explanations. The written-question mode is currently blocked during expected-answer generation.
 
-Source summaries and the formula sheet are saved and reopen after a reload. Mind maps and practice tests are kept in the open page. If an older source has no saved extraction, add it again before generating a study guide or mind map.
+Source summaries and the formula sheet are saved and reopen after a reload. Mind maps and practice tests are kept in the open page. Generate a study guide before using Mapweaver. If an older source has no saved extraction, add it again before generating the guide.
 
 ## Architecture
 
@@ -116,6 +116,10 @@ The API, notebook data, and vector index run locally. OpenRouter receives source
 
 Re-add older sources to rebuild breadcrumbs and create standalone image children. Sources indexed before child order and location metadata were available also need reindexing to use the current retrieval and citation behavior.
 
+### L0 direct chat
+
+L0 resolves follow-up questions against the conversation when a chat session is available. For requests to rewrite or retell an earlier answer, the resolver can include its main points or carry over the full text when the wording or structure matters. The answer model receives the resolved request directly and skips notebook retrieval. Set **Web Search** to **Yes** to include Parallel Turbo results through OpenRouter.
+
 ### L2 retrieval
 
 L2 resolves follow-up questions against session history when available. The decomposer uses the resolved question and saved source summaries to identify distinct information needs. **Max queries** accepts 1–10 and defaults to 6. The planner can use fewer searches, and the backend applies the cap to its output. Sources without a study guide can still contribute indexed passages.
@@ -126,7 +130,7 @@ Each query uses the shared hybrid retrieval and reranking path, with up to 30 ch
 
 L3 uses a LangGraph loop to plan searches and assess whether the retrieved evidence covers the question. Each hop runs up to three searches and expands up to two parent groups per search. The planner receives source and location metadata, tracks findings and open requirements, and searches for new parent groups on later hops. The loop stops when it has enough evidence, has no new searches to run, or reaches **Max hops**, which accepts 1–10 and defaults to 5.
 
-The final answer uses children from the parents that support the planner's findings and receives any unresolved requirements. The progress panel shows the searches, findings, and remaining evidence needs. The chat endpoints `/chat/l1`, `/chat/l2`, and `/chat/l3` stream newline-delimited JSON. The request fields `max_queries` and `max_hops` control L2 and L3 respectively.
+The final answer uses children from the parents that support the planner's findings and receives any unresolved requirements. The progress panel shows the searches, findings, and remaining evidence needs. The chat endpoints `/chat/l0`, `/chat/l1`, `/chat/l2`, and `/chat/l3` stream newline-delimited JSON. The request fields `max_queries` and `max_hops` control L2 and L3 respectively.
 
 ### Deep Summary and figure descriptions
 
@@ -141,14 +145,14 @@ flowchart LR
     source -->|"Saved PNGs and image markers"| vision
     vision --> descriptions[("Saved figure descriptions")]
     vision --> vectors[("Updated image children and embeddings")]
-    source --> map["GraphWeaver mind map"]
+    guide --> map["Mapweaver mind map"]
 ```
 
 1. Deep Summary reads the saved extraction and skips blocks shorter than 100 characters for chapter detection and section summaries. The study model finds chapter or topic boundaries and extracts summaries, formulas, and procedures. The stored character ranges refer to the original extraction, including the skipped blocks.
 2. After the section summaries finish, Deep Summary finds image markers within their original character ranges. It sends the corresponding PNGs and generated section summary to the vision model in batches of up to four images, with up to six vision calls running concurrently. Images without a standalone indexed child are skipped.
 3. The vision model returns technical explanations keyed by image block ID. The application saves each description beside its PNG as `<block_id>_description.txt`, then embeds the image marker and description together and updates the existing Weaviate child. The image can then match searches on the content of its description.
 
-The study guide is saved to `summaries.json` and read by the Studio views and the L2 and L3 planners. GraphWeaver uses the full saved extraction in a single study-model request and returns a concept hierarchy.
+The study guide is saved to `summaries.json` and read by the Studio views and the L2 and L3 planners. Mapweaver sends the selected source's section headings and descriptions in one study-model request, along with an optional query, and returns a concept hierarchy. `POST /notebooks/{notebook_id}/mindmap` accepts `document_id` and optional `query`.
 
 ### TestWeaver generation and grading
 

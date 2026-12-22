@@ -1668,6 +1668,75 @@ svg {
   gap: 7px;
 }
 
+.composer-web {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.composer-web-options {
+  display: inline-flex;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 2px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.composer-web-options label {
+  position: relative;
+}
+
+.composer-web-options input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.composer-web-options label span {
+  display: grid;
+  min-height: 24px;
+  min-width: 30px;
+  place-items: center;
+  border-radius: 999px;
+}
+
+.composer-web-options input:checked + span {
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.composer-web-options input:focus-visible + span {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.composer-web-options:disabled {
+  opacity: 0.55;
+}
+
+@media (max-width: 650px) {
+  .composer {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .composer-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
 .composer-hops:not([hidden]) {
   display: inline-flex;
   align-items: center;
@@ -2188,8 +2257,10 @@ svg {
   z-index: 4;
   top: 0;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   width: fit-content;
+  max-width: 100%;
   padding: 6px;
   margin-bottom: 9px;
   border: 1px solid var(--line);
@@ -2202,6 +2273,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   padding-left: 7px;
 }
 
@@ -2224,6 +2296,19 @@ svg {
 
 .map-topic-input select option {
   background: var(--surface-2);
+}
+
+#mindMapQuery {
+  flex: 1 1 140px;
+  min-width: 0;
+  width: 170px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  color: var(--text);
+  background: var(--bg);
+  font: inherit;
+  font-size: 11px;
 }
 
 .map-toolbar > button {
@@ -3033,10 +3118,6 @@ svg {
   .composer-wrap {
     left: 12px;
     right: 12px;
-  }
-
-  .mode-button {
-    display: none;
   }
 
   .mindmap-body {
