@@ -1115,7 +1115,46 @@ uploadZone.addEventListener("drop", (event) => {
 });
 
 document.getElementById("addYoutube").addEventListener("click", async (event) => {
-  showToast("YouTube ingestion is not available yet");
+  const button = event.currentTarget;
+  const input = document.getElementById("youtubeInput");
+  if (input.disabled) return;
+  const url = input.value.trim();
+  if (!url) {
+    showToast("Paste a YouTube URL first");
+    input.focus();
+    return;
+  }
+  if (!input.reportValidity()) return;
+
+  const box = document.getElementById("youtubeBox");
+  const status = document.getElementById("youtubeExtractionStatus");
+  const formData = new FormData();
+  formData.append("url", url);
+  formData.append("notebook_id", notebookId);
+  box.classList.add("loading");
+  box.setAttribute("aria-busy", "true");
+  button.classList.add("loading");
+  button.disabled = true;
+  input.disabled = true;
+  status.textContent = "Preparing YouTube source";
+  status.hidden = false;
+
+  try {
+    const source = await apiRequest("/sources/prepared/youtube", { method: "POST", body: formData });
+    await extractWithProgress(source.source_id, status);
+    await loadNotebook();
+    input.value = "";
+    showToast("YouTube source indexed");
+  } catch (error) {
+    showToast(`YouTube ingestion failed: ${error.message}`);
+  } finally {
+    status.hidden = true;
+    box.classList.remove("loading");
+    box.setAttribute("aria-busy", "false");
+    button.classList.remove("loading");
+    button.disabled = false;
+    input.disabled = false;
+  }
 });
 
 async function ingestWebsite(endpoint, triggerButton) {

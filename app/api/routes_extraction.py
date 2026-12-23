@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 
 from app.clients.weaviate_client import get_weaviate_service
 from app.core.exceptions import IngestionError
-from app.core.normalization import Document
+from app.core.normalization import Document, SourceType
 from app.services.ingestion import mode_a, mode_b
 from app.services.ingestion.indexing import index_document
 from app.services.rag.weaviate_service import WeaviateService
@@ -32,31 +32,32 @@ async def extract_source(
         raise HTTPException(status_code=404, detail="Source not found.")
 
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    filename = metadata["filename"]
-    path = directory / filename
     source_type = metadata["source_type"]
 
-    if source_type == "pdf":
-        extractor = mode_a.ingest_pdf
-        try:
-            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename, ocr_enabled=ocr_enabled)
-        except IngestionError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-    elif source_type == "pptx":
-        extractor = mode_a.ingest_pptx
-        try:
-            document = await extractor(path, source_id.hex, metadata["notebook_id"], filename)
-        except IngestionError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-    elif source_type in ("docx", "txt", "website"):
-        extractor = mode_b.extract
-        try:
-            document = await asyncio.to_thread(extractor, path, source_id.hex, metadata["notebook_id"], filename)
-        except IngestionError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-    else:
-        raise HTTPException(status_code=400, detail="Unsupported source type.")
     try:
+        if source_type == SourceType.YOUTUBE:
+            document = await asyncio.to_thread(
+                mode_b.extract_video,
+                metadata["url"],
+                metadata["notebook_id"],
+                source_id=source_id.hex,
+                title=metadata.get("title"),
+            )
+        else:
+            filename = metadata["filename"]
+            path = directory / filename
+            if source_type == SourceType.PDF:
+                document = await mode_a.ingest_pdf(
+                    path, source_id.hex, metadata["notebook_id"], filename, ocr_enabled=ocr_enabled
+                )
+            elif source_type == SourceType.PPTX:
+                document = await mode_a.ingest_pptx(path, source_id.hex, metadata["notebook_id"], filename)
+            elif source_type in (SourceType.DOCX, SourceType.TXT, SourceType.WEBSITE):
+                document = await asyncio.to_thread(
+                    mode_b.extract, path, source_id.hex, metadata["notebook_id"], filename
+                )
+            else:
+                raise HTTPException(status_code=400, detail="Unsupported source type.")
         await index_document(document, weaviate_service)
         await asyncio.to_thread(persist_document, document)
         await asyncio.to_thread(save_source, document)

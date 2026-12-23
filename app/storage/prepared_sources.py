@@ -4,6 +4,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from app.core.normalization import SourceType
@@ -69,3 +70,29 @@ def store_website(page: dict, notebook_id: str) -> dict:
     content = page["content"].encode("utf-8")
     return store_upload(BytesIO(content), "website.web", notebook_id,
                         {"url": page.get("url"), "title": page.get("title")})
+
+
+def store_youtube(url: str, notebook_id: str) -> dict:
+    url = url.strip()
+    parsed = urlsplit(url)
+    youtube_hosts = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+    if parsed.scheme not in ("http", "https") or parsed.netloc.lower() not in youtube_hosts:
+        raise ValueError("Enter a valid YouTube video URL.")
+
+    source_id = uuid4().hex
+    record = {
+        "source_id": source_id,
+        "notebook_id": notebook_id,
+        "source_type": SourceType.YOUTUBE.value,
+        "url": url,
+        "stored_at": datetime.now(timezone.utc).isoformat(),
+        "status": "stored",
+    }
+    directory = PREPARED_SOURCES_DIR / source_id
+    directory.mkdir(parents=True, exist_ok=False)
+    try:
+        (directory / "source.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return record

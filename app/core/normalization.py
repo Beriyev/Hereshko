@@ -4,6 +4,8 @@ from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
+from app.schemas.video import VideoSegment
+
 class SourceType(str, Enum):
     PDF = "pdf"
     DOCX = "docx"
@@ -17,6 +19,7 @@ class SourceLocation(BaseModel):
     slide_number: int | None = None
     paragraph_index: int | None = None
     timestamp_seconds: float | None = None
+    end_timestamp_seconds: float | None = None
 
 
 class Block(BaseModel):
@@ -37,3 +40,4 @@ class Document(BaseModel):
     ingested_at: datetime
     raw_metadata: dict
     blocks: list[Block] = Field(default_factory=list)
+    video_segments: list[VideoSegment] = Field(default_factory=list)

@@ -9,7 +9,7 @@ const handlers = source.slice(source.indexOf('document.getElementById("addYoutub
 function setup() {
   const nodes = {};
   for (const id of ["addYoutube", "youtubeInput", "youtubeBox", "websiteInput", "websiteBox",
-                    "scrapeWebsite", "crawlWebsite", "sourceList"]) {
+                    "scrapeWebsite", "crawlWebsite", "sourceList", "youtubeExtractionStatus"]) {
     const classes = new Set();
     nodes[id] = {
       value: "https://example.com/test", disabled: false, attributes: {},
@@ -17,18 +17,24 @@ function setup() {
                    contains: (name) => classes.has(name) },
       addEventListener(name, callback) { this[name] = callback; },
       setAttribute(name, value) { this.attributes[name] = value; },
-      focus() {}, prepend() {},
+      focus() {}, prepend() {}, reportValidity() { return true; },
     };
   }
-  let resolve, reject, calls = 0;
+  nodes.youtubeInput.value = "https://www.youtube.com/watch?v=example";
+  let resolve, reject, reloads = 0;
+  const requests = [];
+  const extractions = [];
+  const toasts = [];
   const pending = new Promise((success, failure) => { resolve = success; reject = failure; });
   const context = vm.createContext({
     document: { getElementById: (id) => nodes[id], createElement: () => ({}) },
-    FormData, notebookId: "test", showToast() {}, loadNotebook: async () => {},
-    apiRequest: () => { calls++; return pending; },
+    FormData, notebookId: "test", showToast: (message) => toasts.push(message),
+    loadNotebook: async () => { reloads++; },
+    apiRequest: (path, options) => { requests.push({ path, options }); return pending; },
+    extractWithProgress: async (sourceId, status) => { extractions.push({ sourceId, status }); },
   });
   vm.runInContext(handlers, context);
-  return { nodes, context, resolve, reject, calls: () => calls };
+  return { nodes, context, resolve, reject, requests, extractions, toasts, reloads: () => reloads };
 }
 
 (async () => {
@@ -49,16 +55,35 @@ function setup() {
       assert.equal(button.disabled, true);
       assert.equal(input.disabled, true);
       await run();
-      assert.equal(fixture.calls(), 1, "Duplicate ingestion must not start");
+      assert.equal(fixture.requests.length, 1, "Duplicate ingestion must not start");
+      if (youtube) {
+        const { path, options } = fixture.requests[0];
+        assert.equal(path, "/sources/prepared/youtube");
+        assert.equal(options.method, "POST");
+        assert.equal(options.body.get("url"), input.value);
+        assert.equal(options.body.get("notebook_id"), "test");
+        assert.equal(nodes.youtubeExtractionStatus.hidden, false);
+      }
       if (fail) fixture.reject(new Error("Test failure"));
-      else fixture.resolve({ document_ids: ["test"] });
+      else fixture.resolve({ source_id: "test" });
       await task;
       assert.equal(box.classList.contains("loading"), false);
       assert.equal(button.classList.contains("loading"), false);
       assert.equal(box.attributes["aria-busy"], "false");
       assert.equal(button.disabled, false);
       assert.equal(input.disabled, false);
-      if (!youtube) {
+      if (youtube) {
+        assert.equal(nodes.youtubeExtractionStatus.hidden, true);
+        assert.equal(fixture.extractions.length, fail ? 0 : 1);
+        assert.equal(fixture.reloads(), fail ? 0 : 1);
+        assert.equal(input.value, fail ? "https://www.youtube.com/watch?v=example" : "");
+        if (fail) {
+          assert.match(fixture.toasts[0], /YouTube ingestion failed/);
+        } else {
+          assert.equal(fixture.extractions[0].sourceId, "test");
+          assert.equal(fixture.extractions[0].status, nodes.youtubeExtractionStatus);
+        }
+      } else {
         assert.equal(nodes.scrapeWebsite.disabled, false);
         assert.equal(nodes.crawlWebsite.disabled, false);
       }

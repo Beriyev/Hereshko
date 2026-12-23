@@ -1,13 +1,19 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from docx import Document as WordDocument
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from openai import OpenAIError
+from pydantic import ValidationError
 
-from app.core.exceptions import IngestionError
-from app.core.normalization import Block, Document, SourceType
+from app.clients.openrouter_client import openrouter_client, response_text
+from app.config import settings
+from app.core.exceptions import HereshkoError, IngestionError
+from app.core.normalization import Block, Document, SourceLocation, SourceType
+from app.schemas.video import Video
 
 
 def extract(path: Path, source_id: str, notebook_id: str, filename: str) -> Document:
@@ -46,4 +52,75 @@ def extract(path: Path, source_id: str, notebook_id: str, filename: str) -> Docu
         ingested_at=datetime.now(timezone.utc),
         raw_metadata=metadata,
         blocks=blocks,
+    )
+
+def extract_video(
+    link: str, notebook_id: str, *, source_id: str | None = None, title: str | None = None
+) -> Document:
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Extract study material from the supplied video. Divide it into short, "
+                "chronological segments, each covering one coherent topic or step. "
+                "Use numeric timestamps in seconds from the beginning of the video, with "
+                "0 <= start_seconds < end_seconds <= the video duration. "
+                "Write a concise, standalone explanation of each segment, preserving relevant "
+                "spoken details and information shown on screen. Use only details supported "
+                "by the video. Return only a JSON object with a nonempty segments array. "
+                "Each item must have exactly start_seconds, end_seconds, and explanation."
+            ),
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Analyze this video and extract its study segments."},
+                {"type": "video_url", "video_url": {"url": link}},
+            ],
+        },
+    ]
+
+    try:
+        completion = openrouter_client.chat.completions.create(
+            model=settings.gemini_video_model,
+            messages=messages,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "Video", "schema": Video.model_json_schema()},
+            },
+        )
+        text = response_text(completion, empty_message="The model returned no video segments.")
+        video = Video.model_validate_json(text)
+    except OpenAIError as error:
+        raise IngestionError("The video model request failed.") from error
+    except HereshkoError as error:
+        raise IngestionError(str(error)) from error
+    except ValidationError as error:
+        raise IngestionError("The model returned invalid video segments.") from error
+
+    segments = sorted(video.segments, key=lambda segment: segment.start_seconds)
+    blocks = [
+        Block(
+            type="text",
+            text=segment.explanation,
+            locations=[
+                SourceLocation(
+                    timestamp_seconds=segment.start_seconds,
+                    end_timestamp_seconds=segment.end_seconds,
+                )
+            ],
+        )
+        for segment in segments
+    ]
+    return Document(
+        document_id=source_id or uuid4().hex,
+        notebook_id=notebook_id,
+        content="\n\n".join(block.text for block in blocks),
+        source_type=SourceType.YOUTUBE,
+        source_identifier=link,
+        title=title or link,
+        ingested_at=datetime.now(timezone.utc),
+        raw_metadata={"url": link},
+        blocks=blocks,
+        video_segments=segments,
     )

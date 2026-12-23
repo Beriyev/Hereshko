@@ -3,7 +3,7 @@ import asyncio
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.storage.database import get_notebook
-from app.storage.prepared_sources import store_upload, store_website
+from app.storage.prepared_sources import store_upload, store_website, store_youtube
 from app.services.scraper.scraper import scrape
 
 
@@ -32,3 +32,13 @@ async def upload_website(url: str = Form(...), notebook_id: str = Form(...)) -> 
     if not page or not page.get("content"):
         raise HTTPException(status_code=400, detail="Could not extract website content.")
     return await asyncio.to_thread(store_website, page, notebook_id)
+
+
+@router.post("/youtube", status_code=201)
+async def upload_youtube(url: str = Form(...), notebook_id: str = Form(...)) -> dict:
+    if await asyncio.to_thread(get_notebook, notebook_id) is None:
+        raise HTTPException(status_code=404, detail="Notebook not found.")
+    try:
+        return await asyncio.to_thread(store_youtube, url, notebook_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
