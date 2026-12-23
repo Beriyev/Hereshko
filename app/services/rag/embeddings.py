@@ -5,6 +5,7 @@ from app.core.chunking import ChildChunk
 
 _openrouter_embeddings_client: httpx.AsyncClient | None = None
 _embedding_semaphore = asyncio.Semaphore(settings.embed_max_concurrency)
+_document_embedding_timeout = httpx.Timeout(15.0, connect=5.0, read=60.0)
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -37,6 +38,7 @@ async def embed_queries(queries: list[str], *, is_query: bool = True) -> list[li
         async with _embedding_semaphore:
             return await client.post(
                 "/embeddings",
+                timeout=client.timeout if is_query else _document_embedding_timeout,
                 json={
                     "model": settings.embed_model,
                     "input": batch,
@@ -44,8 +46,16 @@ async def embed_queries(queries: list[str], *, is_query: bool = True) -> list[li
                 },
             )
 
-    response_list = [post_batch(batch) for batch in batches]
-    responses = await asyncio.gather(*response_list)
+    async def embed_batch(batch: list[str]) -> httpx.Response:
+        try:
+            return await post_batch(batch)
+        except httpx.ReadTimeout:
+            if is_query:
+                raise
+            await asyncio.sleep(0.5)
+            return await post_batch(batch)
+
+    responses = await asyncio.gather(*(embed_batch(batch) for batch in batches))
     vectors: list[list[float]] = []
     for response in responses:
         response.raise_for_status()

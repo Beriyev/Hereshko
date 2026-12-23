@@ -2,6 +2,7 @@ import asyncio
 import json
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
@@ -58,7 +59,10 @@ async def extract_source(
                 )
             else:
                 raise HTTPException(status_code=400, detail="Unsupported source type.")
-        await index_document(document, weaviate_service)
+        try:
+            await index_document(document, weaviate_service)
+        except httpx.TimeoutException as error:
+            raise HTTPException(status_code=504, detail="The embedding service timed out. Please try again.") from error
         await asyncio.to_thread(persist_document, document)
         await asyncio.to_thread(save_source, document)
         return document

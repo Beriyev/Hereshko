@@ -387,7 +387,7 @@ svg {
   background: rgba(255, 255, 255, 0.018);
 }
 
-.website-box.loading .url-input-wrap input {
+.youtube-box.loading .url-input-wrap input {
   opacity: 0.58;
 }
 
@@ -1035,7 +1035,8 @@ svg {
 @media (prefers-reduced-motion: no-preference) {
   .chat-reasoning[open] > .chat-reasoning-content { animation: chatSlideUp 120ms ease-out; }
 
-  .chat-reasoning.is-thinking > summary > span {
+  .chat-reasoning.is-thinking > summary > span,
+  .youtube-box.loading .ingestion-stage:not([hidden]) {
     background: linear-gradient(100deg, var(--muted) 35%, var(--accent) 50%, var(--muted) 65%);
     background-size: 240% 100%;
     background-clip: text;
@@ -2884,8 +2885,27 @@ svg {
   background: #b8b8b8;
 }
 
-.is-ingesting .ingestion-stage::before,
-.website-box.loading .ingestion-stage::before { animation: mapDotPulse 1s ease-in-out infinite; }
+.youtube-box .ingestion-stage:not([hidden]) {
+  display: grid;
+  grid-template-columns: 5px minmax(0, 1fr);
+  column-gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 6px;
+  padding-inline: 11px;
+  color: var(--muted);
+  font-size: 0.625rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.youtube-box .ingestion-stage::before {
+  width: 5px;
+  height: 5px;
+  background: var(--muted);
+}
+
+.is-ingesting .ingestion-stage::before { animation: mapDotPulse 1s ease-in-out infinite; }
 .source-card:not(.is-ingesting) .ingestion-stage::before { display: none; }
 
 @media (max-width: 620px) {
@@ -2894,8 +2914,7 @@ svg {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .is-ingesting .ingestion-stage::before,
-  .website-box.loading .ingestion-stage::before { animation: none; }
+  .is-ingesting .ingestion-stage::before { animation: none; }
 }
 
 /* Compact loading indicators for ingestion and chat. */
