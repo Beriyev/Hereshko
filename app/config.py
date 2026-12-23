@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -14,6 +16,7 @@ class Settings(BaseSettings):
     openrouter_vlm_model: str = "deepseek/deepseek-v4.1-flash-1214"
     openrouter_summarizer_thinking: bool = False
     gemini_video_model: str = "google/gemini-helium"
+    gemini_video_service_tier: Literal["flex", "default"] = "flex"
 
     yt_player_client: str = ""
     yt_js_runtime: str = "deno"

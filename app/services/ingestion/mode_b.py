@@ -83,6 +83,7 @@ def extract_video(
     try:
         completion = openrouter_client.chat.completions.create(
             model=settings.gemini_video_model,
+            service_tier=settings.gemini_video_service_tier,
             messages=messages,
             response_format={
                 "type": "json_schema",
