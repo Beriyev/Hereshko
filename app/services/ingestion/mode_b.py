@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 from docx import Document as WordDocument
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -53,6 +54,22 @@ def extract(path: Path, source_id: str, notebook_id: str, filename: str) -> Docu
         raw_metadata=metadata,
         blocks=blocks,
     )
+
+def _get_youtube_title(link: str) -> str | None:
+    try:
+        response = httpx.get(
+            "https://www.youtube.com/oembed",
+            params={"url": link, "format": "json"},
+            timeout=5.0,
+        )
+        response.raise_for_status()
+        metadata = response.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+
+    title = metadata.get("title") if isinstance(metadata, dict) else None
+    return title.strip() if isinstance(title, str) else None
+
 
 def extract_video(
     link: str, notebook_id: str, *, source_id: str | None = None, title: str | None = None
@@ -119,7 +136,7 @@ def extract_video(
         content="\n\n".join(block.text for block in blocks),
         source_type=SourceType.YOUTUBE,
         source_identifier=link,
-        title=title or link,
+        title=title or _get_youtube_title(link) or link,
         ingested_at=datetime.now(timezone.utc),
         raw_metadata={"url": link},
         blocks=blocks,

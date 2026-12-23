@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.api import routes_extraction
@@ -15,6 +16,8 @@ from app.storage import persistence, prepared_sources
 
 class SourceUploadTests(unittest.TestCase):
     def test_youtube_url_is_prepared_and_extracted(self):
+        oembed_url = "https://www.youtube.com/oembed"
+        video_metadata = httpx.Response(200, json={"title": "Example lecture"}, request=httpx.Request("GET", oembed_url))
         completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({
             "segments": [{"start_seconds": 0, "end_seconds": 12, "explanation": "First topic."}],
         })))])
@@ -28,6 +31,7 @@ class SourceUploadTests(unittest.TestCase):
                  patch.dict(app.dependency_overrides, {routes_extraction.get_weaviate_service: lambda: None}), \
                  patch.object(routes_extraction, "index_document") as index, \
                  patch.object(routes_extraction, "save_source") as save, \
+                 patch.object(routes_extraction.mode_b.httpx, "get", return_value=video_metadata) as metadata, \
                  patch.object(routes_extraction.mode_b.openrouter_client.chat.completions, "create", return_value=completion) as create:
                 client = TestClient(app)
                 response = client.post("/sources/prepared/youtube", data={
@@ -43,8 +47,11 @@ class SourceUploadTests(unittest.TestCase):
 
                 response = client.post(f"/sources/prepared/{source_id}/extract")
                 self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["title"], "Example lecture")
                 document = persistence.load_document(source_id)
+                self.assertEqual(document.title, "Example lecture")
                 self.assertEqual(document.video_segments[0].end_seconds, 12)
+                metadata.assert_called_once_with(oembed_url, params={"url": record["url"], "format": "json"}, timeout=5.0)
                 save.assert_called_once_with(document)
                 index.assert_awaited_once()
                 video_part = create.call_args.kwargs["messages"][1]["content"][1]
