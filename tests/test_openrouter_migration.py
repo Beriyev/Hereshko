@@ -11,8 +11,7 @@ from app.api import routes_chat, routes_graphweaver
 from app.clients.openrouter_client import openrouter_extra_body, structured_options
 from app.schemas.graphweaver import MindMap
 from app.schemas.chat import ChatRequest, QueryList
-from app.schemas.testweaver import MCQQuestion, Question, Result, Topic, TopicSet
-from app.core.exceptions import HereshkoError
+from app.schemas.testweaver import Result
 from app.services.graphweaver import generator as graph
 from app.services.rag import l0, l1, l2, llm
 from app.services.testweaver import generator as study
@@ -67,29 +66,6 @@ class OpenRouterTests(unittest.TestCase):
                 self.assertIn("cover the main ideas across the entire chapter", args["messages"][0]["content"])
                 self.assertEqual(json.loads(args["messages"][1]["content"]), expected_input)
                 self.assertEqual(args["response_format"]["json_schema"]["name"], "MindMap")
-
-    def test_topics_send_source_and_cache_validated_result(self):
-        data = {"topics": [{"id": "t", "title": "Title", "summary": "Summary", "key_points": ["Fact"]}]}
-        client = Mock()
-        client.chat.completions.create.return_value = completion(json.dumps(data))
-        study.topic_cache.clear()
-        self.addCleanup(study.topic_cache.clear)
-        with patch.object(study, "load_document", return_value=SimpleNamespace(content="source text")), patch.object(study, "openrouter_client", client):
-            self.assertEqual(study.generate_topics("doc", model="test/model"), data)
-            self.assertEqual(study.generate_topics("doc", model="test/model"), data)
-        client.chat.completions.create.assert_called_once()
-        args = client.chat.completions.create.call_args.kwargs
-        self.assertEqual(args["messages"][1]["content"], "source text")
-        self.assertEqual(args["response_format"]["json_schema"]["schema"], TopicSet.model_json_schema())
-
-    def test_empty_response_does_not_get_cached(self):
-        client = Mock()
-        client.chat.completions.create.return_value = completion(None)
-        study.topic_cache.clear()
-        with patch.object(study, "load_document", return_value=SimpleNamespace(content="source")), patch.object(study, "openrouter_client", client):
-            with self.assertRaisesRegex(HereshkoError, "no topic content"):
-                study.generate_topics("doc", model="test/model")
-        self.assertNotIn(("doc", "test/model"), study.topic_cache)
 
 
 class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
@@ -184,26 +160,12 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.json(), {"detail": "Generate summaries for this source first."})
         client.chat.completions.create.assert_not_called()
 
-    async def test_subjective_question_uses_structured_output_and_retrieval(self):
-        question = Question(question_id="q", question="Explain?", difficulty="easy")
-        client = Mock()
-        client.chat.completions.create = AsyncMock(return_value=completion(question.model_dump_json()))
-        topic = Topic(id="t", title="Title", summary="Summary", key_points=["Fact"])
-        answer = SimpleNamespace(answer="Answer [1]")
-        with patch.object(study, "async_openrouter_client", client), patch.object(study, "get_weaviate_service"), patch.object(study, "answer_l1", new_callable=AsyncMock, return_value=answer):
-            result, text = await study.subjective_generate_question_and_answer([topic], "nb", model="test/model")
-        self.assertEqual(result, question)
-        self.assertEqual(text, "Answer ")
-        self.assertEqual(client.chat.completions.create.call_args.kwargs["response_format"]["json_schema"]["name"], "Question")
-
-    async def test_mcq_and_grading_use_their_schemas(self):
-        mcq = MCQQuestion(question_id="q", question="Which?", difficulty="easy", options=["A", "B", "C", "D"], correct_option="A", explanation="A is right")
+    async def test_subjective_grading_uses_result_schema(self):
         grade = Result(correctness="correct", score=10)
-        client = Mock()
-        client.chat.completions.create = AsyncMock(side_effect=[completion(mcq.model_dump_json()), completion(grade.model_dump_json())])
-        topic = Topic(id="t", title="Title", summary="Summary", key_points=["Fact"])
-        with patch.object(study, "async_openrouter_client", client):
-            self.assertEqual(await study.objective_generate_question_and_answer([topic], "nb", model="test/model"), mcq)
+        with patch.object(
+            study.async_openrouter_client.chat.completions, "create",
+            new_callable=AsyncMock, return_value=completion(grade.model_dump_json()),
+        ) as create:
             self.assertEqual(await study.subjective_compare_answers("Q", "A", "A", model="test/model"), grade)
-        schemas = [call.kwargs["response_format"]["json_schema"]["name"] for call in client.chat.completions.create.await_args_list]
-        self.assertEqual(schemas, ["MCQQuestion", "Result"])
+        create.assert_awaited_once()
+        self.assertEqual(create.call_args.kwargs["response_format"]["json_schema"]["name"], "Result")

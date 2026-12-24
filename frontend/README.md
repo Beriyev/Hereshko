@@ -14,8 +14,8 @@ Then open `http://localhost:4173`.
 
 ## Included interactions
 
-- File uploads and drag-and-drop source cards backed by `/ingest/upload`
-- YouTube source ingestion backed by `/ingest/youtube`
+- File uploads and drag-and-drop source cards backed by `/sources/prepared/upload`
+- Web page and YouTube source preparation backed by `/sources/prepared/website` and `/sources/prepared/youtube`. The client extracts and indexes each prepared source with `POST /sources/prepared/{source_id}/extract`.
 - Notebook selection with search, sorting, animated cards, create, and rename
 - Auto-resizing chat composer
 - L0 direct chat from the resolved question, L1 notebook chat, and L2 and L3 research modes
@@ -25,7 +25,7 @@ Then open `http://localhost:4173`.
 - Mind-map prompts that can be sent back into the chat
 - Animated map reveals and branch movement; scrollwheel navigation, Ctrl/Command + wheel zoom, and dragging from the canvas or a node
 - Testweaver source selection, 1–10 objective MCQs, and 1–3 subjective questions
-- Answer progress, scores out of 10, MCQ explanations, and subjective improvement points with expected answers
+- Answer progress, scores out of 10, correct choices for MCQs, and improvement points with expected answers for written questions
 - Testweaver styling aligned with Mapweaver, with serif headings, compact text, monochrome controls, and colored difficulty badges
 - Animated Testweaver modal, button presses, three loading dots, staggered question slides, selection states, and feedback; reduced-motion support
 - Responsive desktop, tablet, and mobile layouts
@@ -50,20 +50,16 @@ The workspace's top-left Hereshko link returns to the selection page.
 
 Testweaver calls `POST /testweaver/objective/generate` or
 `POST /testweaver/subjective/generate` with query parameters `document_id`,
-`notebook_id`, and `number_of_questions`. Objective responses are question lists;
-subjective responses are `[question, expected_answer]` pairs. The frontend keeps
-them in memory until the page reloads and displays feedback after submission.
-
-The backend reuses cached source topics. Each question has a 30% chance of
-selecting multiple neighboring topics; within that selection, two topics have
-a 60% chance and three have a 40% chance. Both generators receive topic arrays,
-and questions using multiple topics are classified as hard. Prompts include
-the last 10 generated questions to discourage repeats; this history is shared
-across sources and modes and resets with the backend, along with the topic cache.
+`notebook_id`, and `number_of_questions`. Generate section summaries for the
+selected source first. The backend plans topics from those summaries, then uses
+passages retrieved across the notebook to generate the test. Both endpoints
+return an object with a `questions` array. Each objective question has four
+options with an `is_correct` flag. Each subjective question has an
+`expected_answer`. The frontend keeps the test in memory until reload.
 
 Objective checking uses `POST /testweaver/objective/submit` with JSON
 `question_list` and `provided_answers_list` (exact option text). Subjective
-checking uses `POST /testweaver/subjective/submit` with JSON `pairs_list` and
+checking uses `POST /testweaver/subjective/submit` with JSON `question_list` and
 `answer_list`. Both return a result list. Failed checks preserve written answers
 and selected choices for retrying. Reopening Testweaver preserves the current test.
 Generation displays three animated dots and “Generating your test. This may take

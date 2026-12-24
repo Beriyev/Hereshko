@@ -209,7 +209,7 @@ async function streamText(target, text, formatted = false, citations = [], image
   [...target.children].forEach((element) => element.classList.remove("stream-block"));
 }
 
-function renderFormattedText(target, text, citations = [], images = {}, { sourceExcerpt = false } = {}) {
+function renderFormattedText(target, text, citations = [], images = {}, { sourceExcerpt = false, inline = false } = {}) {
   target.replaceChildren();
   const imageMarkers = [];
   const mathExpressions = [];
@@ -232,7 +232,8 @@ function renderFormattedText(target, text, citations = [], images = {}, { source
       ? renderText
       : renderText.replace(/(?<!\*)\*(?!\*)/g, "").replace(/\|\|\[(\d+)\]\|\|/g, "HERESHKOCITATION$1TOKEN");
     const template = document.createElement("template");
-    template.innerHTML = DOMPurify.sanitize(marked.parse(normalizedMarkdown), {
+    const html = inline ? marked.parseInline(normalizedMarkdown) : marked.parse(normalizedMarkdown);
+    template.innerHTML = DOMPurify.sanitize(html, {
       USE_PROFILES: { html: true },
     });
     for (const element of template.content.querySelectorAll("img[src], a[href]")) {
@@ -243,7 +244,7 @@ function renderFormattedText(target, text, citations = [], images = {}, { source
       }
     }
     target.appendChild(template.content);
-  } else if (sourceExcerpt) {
+  } else if (sourceExcerpt || inline) {
     target.textContent = renderText;
   } else {
     renderBasicFormatting(target, renderText);

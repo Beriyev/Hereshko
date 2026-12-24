@@ -13,7 +13,6 @@
   const scoreCard = document.getElementById("testweaverScore");
   const scroll = document.getElementById("testweaverScroll");
   let questions = [];
-  let pairs = [];
   let mode = "objective";
   let busy = false;
   let graded = false;
@@ -128,18 +127,15 @@
     try {
       const parameters = new URLSearchParams({ document_id: documentId, notebook_id: notebookId, number_of_questions: String(requestedCount) });
       const response = await apiRequest(`/testweaver/${requestedMode}/generate?${parameters}`, { method: "POST" });
-      const generated = Array.isArray(response) ? response : requestedMode === "objective" ? response.mcq_questions : response.question_answer_pairs;
+      const generated = response.questions;
       if (!Array.isArray(generated) || generated.length !== requestedCount) throw new Error("The generated test has an unexpected question count. Try generating again.");
-      const generatedQuestions = requestedMode === "objective" ? generated : generated.map((pair) => pair[0]);
-      for (let index = 0; index < generatedQuestions.length; index++) {
-        const question = generatedQuestions[index];
+      for (const question of generated) {
         if (!question || typeof question.question !== "string" || !["easy", "medium", "hard"].includes(question.difficulty)) throw new Error("A generated question has an invalid format. Try again.");
-        if (requestedMode === "objective" && (!Array.isArray(question.options) || question.options.length !== 4 || !question.options.every((option) => typeof option === "string") || !question.options.includes(question.correct_option))) throw new Error("A multiple-choice question has an invalid answer key. Try again.");
-        if (requestedMode === "subjective" && typeof generated[index][1] !== "string") throw new Error("A question is missing its expected answer. Try again.");
+        if (requestedMode === "objective" && (!Array.isArray(question.options) || question.options.length !== 4 || !question.options.every((option) => option && typeof option.content === "string" && typeof option.is_correct === "boolean") || question.options.filter((option) => option.is_correct).length !== 1)) throw new Error("A multiple-choice question has an invalid answer key. Try again.");
+        if (requestedMode === "subjective" && typeof question.expected_answer !== "string") throw new Error("A question is missing its expected answer. Try again.");
       }
       if (!mindMapSources.some((item) => item.document_id === documentId)) throw new Error("This source was removed while the test was being generated. Choose another source.");
-      questions = generatedQuestions;
-      pairs = requestedMode === "subjective" ? generated : [];
+      questions = generated;
       mode = requestedMode;
       graded = false;
       scoreCard.hidden = true;
@@ -158,12 +154,13 @@
         badge.className = `tw-difficulty ${question.difficulty}`;
         badge.textContent = question.difficulty[0].toUpperCase() + question.difficulty.slice(1);
         top.append(number, badge);
-        const title = document.createElement("h3");
-        title.id = `tw-question-${index}`;
-        renderFormattedText(title, question.question);
+        const prompt = document.createElement("div");
+        prompt.className = "tw-question-prompt";
+        prompt.id = `tw-question-${index}`;
+        renderFormattedText(prompt, question.question);
         const field = document.createElement("fieldset");
         field.className = "tw-answer-field";
-        field.setAttribute("aria-labelledby", title.id);
+        field.setAttribute("aria-labelledby", prompt.id);
         if (mode === "objective") {
           field.classList.add("tw-options");
           for (let optionIndex = 0; optionIndex < question.options.length; optionIndex++) {
@@ -172,7 +169,7 @@
             const input = document.createElement("input");
             input.type = "radio";
             input.name = `tw-answer-${index}`;
-            input.value = question.options[optionIndex];
+            input.value = question.options[optionIndex].content;
             input.required = true;
             const letter = document.createElement("span");
             letter.className = "tw-option-letter";
@@ -180,7 +177,7 @@
             letter.setAttribute("aria-hidden", "true");
             const text = document.createElement("span");
             text.className = "tw-option-text";
-            text.textContent = question.options[optionIndex];
+            renderFormattedText(text, question.options[optionIndex].content, [], {}, { inline: true });
             const note = document.createElement("span");
             note.className = "tw-option-note";
             note.hidden = true;
@@ -189,14 +186,14 @@
           }
         } else {
           const input = document.createElement("textarea");
-          input.className = "tw-written-answer";
+          input.className = "tw-written-answer weaver-field";
           input.id = `tw-answer-${index}`;
           input.placeholder = "Explain it in your own words...";
           input.required = true;
-          input.setAttribute("aria-labelledby", title.id);
+          input.setAttribute("aria-labelledby", prompt.id);
           field.appendChild(input);
         }
-        card.append(top, title, field);
+        card.append(top, prompt, field);
         questionsList.appendChild(card);
       }
       answersForm.hidden = false;
@@ -228,7 +225,7 @@
     answersForm.setAttribute("aria-busy", "true");
     answersForm.dispatchEvent(new Event("input"));
     try {
-      const body = mode === "objective" ? { question_list: questions, provided_answers_list: answers } : { pairs_list: pairs, answer_list: answers };
+      const body = mode === "objective" ? { question_list: questions, provided_answers_list: answers } : { question_list: questions, answer_list: answers };
       const response = await apiRequest(`/testweaver/${mode}/submit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const results = Array.isArray(response) ? response : response.results;
       if (!Array.isArray(results) || results.length !== questions.length || results.some((result) => !result || !Number.isFinite(result.score) || result.score < 0 || result.score > 10 || !["correct", "partially_correct", "incorrect"].includes(result.correctness) || (result.points_to_improve != null && (!Array.isArray(result.points_to_improve) || !result.points_to_improve.every((point) => typeof point === "string"))))) throw new Error("The feedback has an unexpected format. Try checking again.");
@@ -241,9 +238,10 @@
         total += result.score;
         if (result.correctness === "correct") correct++;
         if (mode === "objective") {
+          const correctOption = question.options.find((option) => option.is_correct);
           for (const option of card.querySelectorAll(".tw-option")) {
             const input = option.querySelector("input");
-            if (input.value === question.correct_option) {
+            if (input.value === correctOption.content) {
               option.classList.add("tw-correct");
               const note = option.querySelector(".tw-option-note");
               note.textContent = "Correct answer";
@@ -264,22 +262,19 @@
         score.textContent = `${result.score} / 10`;
         heading.append(verdict, score);
         feedback.appendChild(heading);
-        if (mode === "objective") {
-          const explanation = document.createElement("div");
-          renderFormattedText(explanation, result.mcq_explanation || question.explanation || "");
-          feedback.appendChild(explanation);
-        } else {
-          if (result.points_to_improve?.length) {
-            const label = document.createElement("p");
-            label.textContent = "To strengthen your answer:";
-            const list = document.createElement("ul");
-            for (const point of result.points_to_improve) {
-              const item = document.createElement("li");
-              item.textContent = point;
-              list.appendChild(item);
-            }
-            feedback.append(label, list);
-          } else {
+        if (result.points_to_improve?.length) {
+          const label = document.createElement("p");
+          label.textContent = mode === "objective" ? "Why the correct answer fits" : "To strengthen your answer:";
+          const list = document.createElement("ul");
+          for (const point of result.points_to_improve) {
+            const item = document.createElement("li");
+            renderFormattedText(item, point);
+            list.appendChild(item);
+          }
+          feedback.append(label, list);
+        }
+        if (mode === "subjective") {
+          if (!result.points_to_improve?.length) {
             const note = document.createElement("p");
             note.textContent = result.correctness === "correct" ? "You covered the essential points." : "Review the expected answer to see how to develop your response.";
             feedback.appendChild(note);
@@ -288,7 +283,7 @@
           const summary = document.createElement("summary");
           summary.textContent = "Explore the expected answer";
           const expected = document.createElement("div");
-          renderFormattedText(expected, pairs[index][1]);
+          renderFormattedText(expected, question.expected_answer);
           details.append(summary, expected);
           feedback.appendChild(details);
         }

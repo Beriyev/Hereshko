@@ -1,6 +1,6 @@
 # Hereshko
 
-Hereshko is a local study workspace. Collect files and web pages in a notebook, ask questions with citations, and turn individual sources into section summaries, formula sheets, procedure lists, mind maps, and practice tests. Deep Summary also describes indexed figures using the surrounding section and makes those descriptions searchable.
+Hereshko is a local study workspace. Collect files, web pages, and YouTube videos in a notebook, ask questions with citations, and use your sources to build section summaries, formula sheets, procedure lists, mind maps, and practice tests. Deep Summary also describes indexed figures using the surrounding section and makes those descriptions searchable.
 
 ## Quick start
 
@@ -39,7 +39,7 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 ## Use a notebook
 
 1. Create or open a notebook at [localhost:4173](http://localhost:4173).
-2. Upload a file or paste a web page URL and choose **Scrape site**. Set **OCR** to **Yes** before uploading a scanned PDF. The default is **No**.
+2. Upload a file, paste a web page URL and choose **Scrape site**, or paste a video URL under **YouTube source** and choose **Add YouTube source**. Set **OCR** to **Yes** before uploading a scanned PDF. The default is **No**.
 3. Wait for indexing, then use **Deep Summary** beside the upload area. Choose a source and click **Generate summaries** to build its study guide and describe eligible figures. Generation runs on demand after ingestion.
 4. Ask a question in **L1**, the default mode for notebook retrieval. Use the mode button beside the chat input to switch to **L0** for a direct answer, **L2** for multiple searches, or **L3** for iterative research. L2 has a **Max queries** setting, and L3 has a **Max hops** setting. Open a numbered citation to inspect the supporting passage and its available source location. Select an inline figure to zoom in and read its saved description.
 5. Use **Studio** to study a single source, or refresh the notebook overview for an introduction based on saved source previews.
@@ -50,9 +50,8 @@ For browser-assisted web extraction, install Chromium with `uv run playwright in
 | PowerPoint (`.pptx`) | Docling extracts slide content and embedded images, with slide references when available. LibreOffice can render native charts. |
 | Word (`.docx`) | Text from paragraphs and table cells. |
 | Plain text (`.txt`) | UTF-8 text. |
-| Web page | Main text from a single URL. Playwright Chromium can retry pages that return no visible text. |
-
-Web scraping supports individual pages. Site crawling and YouTube ingestion are unavailable.
+| Web page | **Scrape site** extracts the main text from one URL at a time. Playwright Chromium can retry pages that return no visible text. |
+| YouTube video | The configured video model extracts chronological study segments from the spoken and on-screen content. Citations can include segment timestamps. |
 
 ### Study tools
 
@@ -60,9 +59,9 @@ Web scraping supports individual pages. Site crawling and YouTube ingestion are 
 - **Formulae sheet** displays formulas and inequalities from the saved guide, with names, section or chapter labels, and descriptions of when to use them. The browser renders supported LaTeX with KaTeX.
 - **Procedures** displays the ordered steps extracted from the same guide. Generating or regenerating the guide updates all three views.
 - **Mapweaver** generates an interactive mind map from the selected source's saved section summaries. Leave **Query** blank for an overview or enter a question to give the relevant branches more detail. Expand branches, read concept summaries, and send a question about a concept to notebook chat.
-- **TestWeaver** generates multiple-choice practice from a selected source. Check your answers to see scores and explanations. The written-question mode is currently blocked during expected-answer generation.
+- **Testweaver** uses the selected source's saved summaries to plan a test and searches the notebook for supporting passages. Choose **Objective** for 1–10 multiple-choice questions or **Subjective** for 1–3 written questions. After checking your answers, review the correct choices or compare your written responses with the expected answers and improvement feedback.
 
-Source summaries and the formula sheet are saved and reopen after a reload. Mind maps and practice tests are kept in the open page. Generate a study guide before using Mapweaver. If an older source has no saved extraction, add it again before generating the guide.
+Source summaries and the formula sheet are saved and reopen after a reload. Mind maps and practice tests are kept in the open page. Generate a study guide before using Mapweaver or Testweaver. If an older source has no saved extraction, add it again before generating the guide.
 
 ## Architecture
 
@@ -71,7 +70,7 @@ flowchart TB
     browser["Notebook workspace"] --> api["FastAPI"]
 
     subgraph ingestion["Source ingestion"]
-        prepare["Store upload or fetch web page"] --> extract["Extract and normalize blocks"]
+        prepare["Prepare file, web page, or YouTube URL"] --> extract["Extract and normalize blocks"]
         extract --> chunk["Build parent and child passages"]
         chunk --> embed["OpenRouter embeddings"]
         embed --> index["Index parents and children"]
@@ -104,11 +103,11 @@ flowchart TB
     answer --> browser
 ```
 
-The API, notebook data, and vector index run locally. OpenRouter receives source text for embeddings and study tools, retrieved passages for reranking and answers, and eligible figure crops with section summaries when you run Deep Summary.
+The API, notebook data, and vector index run locally. OpenRouter receives source text for embeddings and study tools, retrieved passages for reranking and answers, and eligible figure crops with section summaries when you run Deep Summary. For YouTube ingestion, Hereshko sends the video URL to the configured model through OpenRouter and stores the resulting study segments locally. Testweaver sends written responses and their expected answers to OpenRouter for grading.
 
 ### Source ingestion and L1 retrieval
 
-1. The API prepares the file or web page, then normalizes it into blocks. PDF and PowerPoint blocks retain available heading paths and page or slide locations. For each retained figure, ingestion saves a PNG and creates an image block with a marker and its caption or a generic label.
+1. The API prepares the file, web page, or YouTube URL, then normalizes the extracted material into blocks. PDF and PowerPoint blocks retain available heading paths and page or slide locations. YouTube blocks retain the start and end times of their segments. For each retained figure, ingestion saves a PNG and creates an image block with a marker and its caption or a generic label.
 2. The chunker groups whole blocks into parent passages targeting 1,500 tokens and child passages targeting 256 tokens. A passage can exceed its target when blocks are large. Each text block uses its own heading path as a breadcrumb when available. Every figure gets a standalone child linked to the parent of the surrounding text. The child's ID is the image block ID, and its initial text contains the image marker.
 3. The indexer embeds the children and stores them with their parent passages, source metadata, locations, and order in Weaviate. After indexing, the API saves the normalized document and registers the source in SQLite.
 4. L1 combines keyword and vector search in Weaviate using `alpha=0.6` and a notebook ID filter. It retrieves up to 30 children, sends at most three children per parent to the reranker, and loads children from up to three selected parents in source order.
@@ -154,29 +153,21 @@ flowchart LR
 
 The study guide is saved to `summaries.json` and read by the Studio views and the L2 and L3 planners. Mapweaver sends the selected source's section headings and descriptions in one study-model request, along with an optional query, and returns a concept hierarchy. `POST /notebooks/{notebook_id}/mindmap` accepts `document_id` and optional `query`.
 
-### TestWeaver generation and grading
+### Testweaver generation and grading
 
 ```mermaid
 flowchart TD
-    source["Saved source"] --> cache{"Topics cached for source and model?"}
-    cache -->|Yes| topics["Ordered topics"]
-    cache -->|No| extract["Extract topics through OpenRouter"]
-    extract --> topics
-    topics --> choose{"Select topics for each question"}
-    choose -->|70%| single["One random topic"]
-    choose -->|30%| multiple["Starting topic and nearby topics"]
-    single --> prompt["Question prompt"]
-    multiple --> prompt
-    recent["Last 10 generated questions"] --> prompt
-    prompt --> mcq["Multiple choice with answer and explanation"]
-    prompt --> written["Written question"]
-    mcq --> check["Compare submitted option with saved answer"]
-    check --> feedback["Score and explanation"]
-    written -.-> expected["Expected answer from L1"]
-    expected -.-> grade["Model compares learner and expected answers"]
+    source["Saved section summaries"] --> topics["Plan topics through OpenRouter"]
+    topics --> retrieve["Search the notebook for each topic"]
+    retrieve --> passages["Deduplicate retrieved passages"]
+    passages --> questions["Generate questions from the passages"]
+    questions --> mcq["Multiple choice with four options"]
+    questions --> written["Written question with expected answer"]
+    mcq --> check["Check the selected option"]
+    written --> grade["Grade against the expected answer"]
 ```
 
-For multi-topic questions, TestWeaver chooses two topics 60% of the time and three 40% of the time, capped by the available topics. Questions combining topics are marked hard. The shared recent-question list helps reduce repetition. The dotted path shows how written grading is designed to work. In the current code, the expected-answer step passes outdated arguments to the L1 answer function, which prevents written tests from being generated.
+Testweaver uses L1 retrieval for up to six topic searches at a time. The selected source guides topic planning, while evidence can come from any indexed source in the notebook. The study model generates the requested number of distinct questions with difficulty labels. If there is too little evidence, try fewer questions or a different source. Objective grading awards 0 or 10 points per question. Subjective grading can award partial credit and identify missing or incorrect points. The test score is the average out of 10.
 
 ### Model settings
 
@@ -189,6 +180,7 @@ Override these defaults in `.env` and restart the backend. The reranker is set i
 | Notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | Figure descriptions | `OPENROUTER_VLM_MODEL` | `deepseek/deepseek-v4.1-flash-1214` |
 | Reasoning for notebook overviews and chat memory | `OPENROUTER_SUMMARIZER_THINKING` | `false` |
+| YouTube video extraction | `GEMINI_VIDEO_MODEL`, `GEMINI_VIDEO_SERVICE_TIER` | `google/gemini-helium`, `flex` |
 | Embeddings | `EMBED_MODEL`, `EMBED_DIMENSIONS` | `qwen/qwen3-embedding-8b`, 1,024 dimensions |
 | Reranking | Set in code | `cohere/rerank-5-fast` |
 
@@ -199,7 +191,7 @@ If you are upgrading from the previous local embedding model, remove and re-add 
 | Location | Contents |
 | --- | --- |
 | `data/hereshko.db` | Notebooks, source metadata, previews, overviews, and chat context |
-| `data/prepared_sources/<source_id>/` | Prepared uploads and extracted web pages |
+| `data/prepared_sources/<source_id>/` | Prepared uploads, extracted web pages, and YouTube URL records |
 | `data/persist/<source_id>/` | Normalized `document.json`, figure crops and available descriptions, plus `summaries.json` and `formulae.txt` after study-guide generation |
 | Docker volume `weaviate_data` | Indexed passages, vectors, and source metadata |
 
@@ -214,12 +206,14 @@ See [interactive API docs](http://localhost:8000/docs) for the full endpoint lis
 ```powershell
 uv run python -m unittest tests.test_async_indexing tests.test_extraction_persistence tests.test_model_warmup
 uv run python -m unittest tests.test_child_locations tests.test_l3_assess_plan tests.test_notebook_routes
-node --test tests/test_l2_frontend.cjs tests/test_notebook_frontend.cjs tests/test_notebook_streaming.cjs
+uv run python -m unittest tests.test_source_upload tests.test_testweaver
+node --test tests/test_ingestion_loading.cjs tests/test_l2_frontend.cjs tests/test_notebook_frontend.cjs tests/test_notebook_streaming.cjs
 ```
 
-For browser checks covering citations, figures, study guides, and mind maps, install Playwright Chromium and run:
+For browser checks covering citations, figures, study guides, mind maps, and practice tests, install Playwright Chromium and run:
 
 ```powershell
 uv run python -m tests.test_citation_frontend
 uv run python -m tests.test_graphweaver_frontend
+uv run python -m tests.test_testweaver_frontend
 ```

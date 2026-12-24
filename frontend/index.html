@@ -8,8 +8,8 @@
       content="Hereshko — a local-first study and research workspace."
     />
     <title>Hereshko — Study & Research</title>
-    <link rel="stylesheet" href="styles.css?v=39" />
-    <link rel="stylesheet" href="testweaver.css?v=7" />
+    <link rel="stylesheet" href="styles.css?v=43" />
+    <link rel="stylesheet" href="testweaver.css?v=10" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />
   </head>
   <body>
@@ -27,12 +27,6 @@
           <input id="notebookTitle" class="notebook-title-input" type="text" value="Untitled notebook" maxlength="120" aria-label="Notebook name" />
           <button id="renameNotebook" class="tiny-button" type="button" aria-label="Save notebook name">
             <svg viewBox="0 0 24 24"><path d="m14.5 5.5 4 4M5 19l3.6-.7L19 7.9a1.4 1.4 0 0 0 0-2l-.9-.9a1.4 1.4 0 0 0-2 0L5.7 15.4 5 19Z" /></svg>
-          </button>
-        </div>
-
-        <div class="top-actions">
-          <button class="icon-button" aria-label="Settings">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></svg>
           </button>
         </div>
       </header>
@@ -241,7 +235,6 @@
                 <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z" /><path d="M8 8h8M8 12h5M8 16h3" /></svg>
               </span>
               <span><strong>Testweaver</strong><small>Put your knowledge to work</small></span>
-              <em>test</em>
             </button>
             <button class="tool-card" id="graphweaverButton" aria-haspopup="dialog">
               <span class="tool-icon amber">
@@ -310,12 +303,9 @@
     </div>
 
     <div class="modal-backdrop" id="mindMapModal" aria-hidden="true">
-      <section class="mindmap-modal" role="dialog" aria-modal="true" aria-labelledby="mindMapTitle">
+      <section class="mindmap-modal weaver-dialog" role="dialog" aria-modal="true" aria-labelledby="mindMapTitle">
         <header class="modal-header">
-          <div>
-            <span class="eyebrow">Visual workspace</span>
-            <h2 id="mindMapTitle">Knowledge map</h2>
-          </div>
+          <h2 id="mindMapTitle">Mapweaver</h2>
           <div class="modal-actions">
             <button class="ghost-button" id="regenerateMap">
               <svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.6 9A7 7 0 0 0 6.3 6.3L4 11M5.4 15a7 7 0 0 0 12.3 2.7L20 13" /></svg>
@@ -329,13 +319,16 @@
 
         <div class="mindmap-body">
           <div class="map-canvas">
-            <form class="map-toolbar" id="mindMapForm">
-              <div class="map-topic-input">
-                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg>
-                <select id="mindMapSource" aria-label="Source for mind map"><option value="">Choose a source</option></select>
+            <form class="weaver-toolbar map-toolbar" id="mindMapForm">
+              <div class="weaver-toolbar-field">
+                <label class="weaver-label" for="mindMapSource">Source</label>
+                <select class="weaver-field" id="mindMapSource" aria-label="Source for mind map"><option value="">Choose a source</option></select>
               </div>
-              <input type="text" id="mindMapQuery" aria-label="Query (optional)" placeholder="Query (optional)" />
-              <button type="submit" id="generateMap">Generate map</button>
+              <div class="weaver-toolbar-field">
+                <label class="weaver-label" for="mindMapQuery">Focus</label>
+                <input class="weaver-field" type="text" id="mindMapQuery" aria-label="Query (optional)" placeholder="Optional" />
+              </div>
+              <button class="primary-button" type="submit" id="generateMap">Generate map</button>
             </form>
             <div class="map-hint" id="mapHint" role="status">Choose a source to explore its ideas.</div>
             <div class="map-viewport" id="mapViewport" tabindex="0" aria-label="Mind map. Scroll or drag to move. Control or Command plus scrollwheel to zoom.">
@@ -355,8 +348,8 @@
             <span class="eyebrow">Selected concept</span>
             <h3 id="selectedConcept">Choose a node</h3>
             <p id="conceptDescription">Select a concept to read its summary and ask a question.</p>
-            <label for="mindMapPrompt">Prompt</label>
-            <textarea id="mindMapPrompt" placeholder="Click a node to create a prompt"></textarea>
+            <label class="weaver-label" for="mindMapPrompt">Prompt</label>
+            <textarea class="weaver-field" id="mindMapPrompt" placeholder="Click a node to create a prompt"></textarea>
             <button id="askFromMap" class="primary-button">
               Ask Hereshko
               <svg viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5" /></svg>
@@ -395,7 +388,7 @@
       </div>
     </dialog>
 
-    <dialog class="testweaver-dialog" id="testweaverModal" aria-labelledby="testweaverTitle">
+    <dialog class="testweaver-dialog weaver-dialog" id="testweaverModal" aria-labelledby="testweaverTitle">
       <header class="modal-header">
         <h2 id="testweaverTitle">Testweaver</h2>
         <button class="icon-button" id="closeTestweaver" type="button" aria-label="Close Testweaver">
@@ -403,39 +396,37 @@
         </button>
       </header>
       <div class="tw-workspace">
-        <aside class="tw-settings">
-          <h3>Test your Knowledge</h3>
-          <p>Turn a source into questions and see where your understanding stands.</p>
-          <form id="testweaverSetup">
-            <label class="tw-label" for="testweaverSource">Source</label>
-            <select id="testweaverSource" required><option value="">No sources yet</option></select>
-            <fieldset class="tw-mode">
-              <legend class="tw-label">Question type</legend>
-              <div class="tw-segment">
+        <div class="tw-settings">
+          <form class="weaver-toolbar tw-toolbar" id="testweaverSetup">
+            <div class="weaver-toolbar-field tw-source">
+              <label class="weaver-label" for="testweaverSource">Source</label>
+              <select class="weaver-field" id="testweaverSource" required><option value="">No sources yet</option></select>
+            </div>
+            <div class="weaver-toolbar-field">
+              <span class="weaver-label" id="testweaverModeLabel">Question type</span>
+              <div class="tw-segment" role="radiogroup" aria-labelledby="testweaverModeLabel" aria-describedby="testweaverModeDescription">
                 <label><input type="radio" name="testweaverMode" value="objective" checked /><span>Objective</span></label>
                 <label><input type="radio" name="testweaverMode" value="subjective" /><span>Subjective</span></label>
               </div>
-            </fieldset>
-            <p class="tw-mode-description" id="testweaverModeDescription">You will be given four choices and one of them will be correct.</p>
-            <label class="tw-label" for="testweaverCount">Number of questions</label>
-            <input id="testweaverCount" type="number" value="5" min="1" max="10" step="1" required />
-            <small id="testweaverCountHint">Choose between 1 and 10.</small>
-            <button class="primary-button tw-generate" id="generateTestweaver" type="submit">
-              Generate test <svg viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5" /></svg>
-            </button>
+            </div>
+            <div class="weaver-toolbar-field">
+              <label class="weaver-label" for="testweaverCount">Questions</label>
+              <input class="weaver-field" id="testweaverCount" type="number" value="5" min="1" max="10" step="1" required aria-describedby="testweaverCountHint" />
+            </div>
+            <button class="primary-button tw-generate" id="generateTestweaver" type="submit">Generate test</button>
+            <div class="tw-toolbar-hints">
+              <p id="testweaverModeDescription">You will be given four choices and one of them will be correct.</p>
+              <p id="testweaverCountHint">Choose between 1 and 10.</p>
+            </div>
           </form>
-          <div class="tw-difficulty-key" aria-label="Difficulty levels">
-            <span class="tw-difficulty easy">Easy</span><span class="tw-difficulty medium">Medium</span><span class="tw-difficulty hard">Hard</span>
-          </div>
-          <p class="tw-session-note">Your practice stays here while this page is open.</p>
-        </aside>
+        </div>
         <section class="tw-main" aria-label="Your test">
-          <div class="tw-main-heading"><span id="testweaverTestTitle">Choose a source to begin and then choose your format (subjective or objective).</span><span class="tw-session-tag">Practice session</span></div>
+          <h3 class="tw-main-heading" id="testweaverTestTitle"></h3>
           <p class="tw-status" id="testweaverStatus" role="status" aria-live="polite"></p>
           <div class="tw-scroll" id="testweaverScroll">
             <div class="tw-empty" id="testweaverEmpty">
-              <h3>Generate a Test.</h3>
-              <p>Pick a source and choose your format.</p>
+              <h3>Generate a test</h3>
+              <p>Choose a source and question type to get started.</p>
             </div>
             <div class="tw-loading" id="testweaverLoading" hidden role="status">
               <span class="chat-loading-dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -443,7 +434,7 @@
             </div>
             <form id="testweaverAnswers" hidden>
               <section class="tw-score-card" id="testweaverScore" hidden aria-label="Test results" tabindex="-1">
-                <div><span class="eyebrow">SENTIMENT:</span><h3 id="testweaverScoreTitle">Your results</h3><p id="testweaverScoreDescription"></p></div>
+                <div><h3 id="testweaverScoreTitle">Your results</h3><p id="testweaverScoreDescription"></p></div>
                 <div class="tw-score"><strong id="testweaverScoreValue">0</strong><span>/ 10</span></div>
               </section>
               <div class="tw-questions" id="testweaverQuestions"></div>
@@ -476,7 +467,7 @@
     <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/contrib/auto-render.min.js"></script>
-    <script defer src="app.js?v=35"></script>
-    <script defer src="testweaver.js?v=2"></script>
+    <script defer src="app.js?v=36"></script>
+    <script defer src="testweaver.js?v=6"></script>
   </body>
 </html>
