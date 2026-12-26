@@ -188,32 +188,30 @@ If you are upgrading from the previous local embedding model, remove and re-add 
 
 ## Benchmark results
 
-The combined benchmark uses the indexed copy of Aurélien Géron’s *Hands-On Machine Learning*, second edition, and covers **70 cases** across the baseline and held-out extension. Runs used DeepSeek 1214 for chat and planning, with web search and chat history disabled. The local PDF ends after Chapter 14, which leaves one extension retrieval case without its required recurrent-network passages.
+The replacement benchmark covers **70 cases** on the indexed copy of Aurélien Géron’s *Hands-On Machine Learning*, second edition, through Chapter 14 (PDF page 510). It retains 50 earlier L1/L2 cases and uses 20 new held-out, single-topic L3 deep dives. Runs used DeepSeek 1214 for chat and planning, with web search and chat history disabled. L3 allowed up to five hops, three searches per hop, and two expanded parent groups per search.
 
 ### Retrieval
 
 | Cohort | Cases | All required parents in final context | Latency p50 | Latency p95 |
 | --- | ---: | ---: | ---: | ---: |
 | Baseline L1 / L2 | 30 | 9/10 multi-step cases | 1.81 s | 7.77 s |
-| Extension L3 | 10 | 6/10 multi-step cases | 34.17 s | 52.38 s |
-| Combined | 40 | 15/20 multi-step cases | 3.79 s | 46.09 s |
+| Narrow-topic L3 | 10 | 5/10 multi-step cases | 44.51 s | 62.90 s |
+| Combined | 40 | 14/20 multi-step cases | 3.79 s | 60.63 s |
 
-The baseline recorded **100% Hit@5** and **0.944 MRR**. The L3 extension retrieved all required parents for **6/9** cases with evidence in the indexed PDF. It reached the five-hop cap in **8/10** cases and recorded **0 cross-wave refetches across 200 later-wave parent returns**.
+The baseline recorded **100% Hit@5** and **0.944 MRR**. In the narrow-topic L3 suite, every required parent reached the search loop in **6/10** cases and appeared in final context in **5/10**. L3 reached five hops in **6/10** cases, averaged **3.5 waves** and **8.8 searches**, and recorded **0 cross-wave refetches across 128 later-wave parent returns**.
 
 ### Final answers
 
-| Mode | Cases | Ragas faithfulness | Key-point coverage | Unsupported claims per answer | Mean end-to-end latency |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| L1 | 10 | 96.6% | 100% | 1.50 | 7.64 s |
-| L2 | 10 | 99.2% | 100% | 0.70 | 14.20 s |
-| L3 | 10 | 92.4% | 100% | 8.50 | 64.30 s |
-| Combined | 30 | 96.1% | 100% | 3.57 | 28.71 s |
+| Mode | Answers saved | Answers graded | Ragas faithfulness | Key-point coverage | Unsupported claims per answer | Mean end-to-end latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| L1 | 10 | 10 | 96.6% | 100% | 1.50 | 7.64 s |
+| L2 | 10 | 10 | 99.2% | 100% | 0.70 | 14.20 s |
+| Narrow-topic L3 | 10 | 10 | 99.7% | 100% | 0.30 | 43.49 s |
+| Combined | 30 | 30 | 98.5% | 100% | 0.83 | 21.78 s |
 
-DeepSeek 1214 judged the baseline and generated answers for both cohorts. GPT-4.1 Mini graded the extension blind. The pooled grades summarize different question sets and judges.
+GPT-4.1 Mini graded all ten narrow-topic L3 answers blind with Ragas and identified **3 unsupported claims**. L3 stopped at five hops on **6/10** answers. The other four satisfied the planner in one or two waves. The per-question export includes unsupported claims and unresolved requirements for every answer. The combined row pools different question sets and judge assignments across modes.
 
-L3 stopped at the five-hop cap on **8/10** final answers, including all five extension cases. Those five had **1–6 unresolved requirements** each and shared the same cutoff status, so the extension cannot estimate how the cap relates to unsupported claims. A separate manual review found **19/30** baseline L3 conclusions correct as stated.
-
-Recorded provider spend totaled **$0.6765**, with **$0.3406** for application calls and **$0.3359** for grading. The full report and per-question exports are stored locally under `benchmarks/runs/geron-2e-extension/`.
+Recorded spend for the new L3 suite was **$0.3786**, with **$0.1702** for application calls and **$0.2084** for grading, including completed judge calls from earlier attempts. Every recorded provider call includes a cost field. The replacement report and per-question exports are stored locally under `benchmarks/runs/l3_deep_20/`. The earlier broad-synthesis benchmark is archived under `benchmarks/runs/geron-2e-extension/`.
 
 ## Local data
 
