@@ -123,6 +123,10 @@ async def main():
                 payload = {"document_id": "fixture-document"}
             elif url.path.endswith("/sources"):
                 payload = {"sources": SOURCES}
+            elif url.path.endswith("/sessions/review"):
+                payload = {"name": "Review", "source_ids": [source["document_id"] for source in SOURCES], "messages": []}
+            elif url.path.endswith("/sessions"):
+                payload = {"sessions": [{"name": "Review", "session_id": "review"}]}
             elif url.path.endswith("/summary"):
                 payload = {"title": "Biology", "summary": "Biology study notes.", "source_count": 2, "updated_at": "2026-10-14T00:00:00Z"}
             else:
@@ -130,7 +134,7 @@ async def main():
             await route.fulfill(json=payload)
 
         await page.route("**/*", respond)
-        await page.goto("http://testweaver.test/index.html?notebook_id=nb-test")
+        await page.goto("http://testweaver.test/index.html?notebook_id=nb-test&session_id=review")
         await expect(page.locator("#mindMapSource option")).to_have_count(2)
         await page.locator("#testweaverButton").click()
         await expect(page.locator("#testweaverModal")).to_be_visible()
@@ -249,6 +253,11 @@ async def main():
         await page.keyboard.press("Escape")
         await expect(page.locator("#testweaverModal")).to_be_hidden()
         await page.set_viewport_size({"width": 1440, "height": 1000})
+        await page.get_by_role("link", name="Back to sessions").click()
+        transcript = page.get_by_role("radiogroup", name="Transcript")
+        await expect(transcript.get_by_role("radio", name="Yes")).to_be_checked()
+        await transcript.get_by_text("No", exact=True).click()
+        await expect(transcript.get_by_role("radio", name="No")).to_be_checked()
         crawl_bounds = await page.locator("#crawlWebsite").bounding_box()
         scrape_bounds = await page.locator("#scrapeWebsite").bounding_box()
         assert crawl_bounds["y"] < scrape_bounds["y"], "Crawl belongs beside the URL; Scrape belongs below"
@@ -270,6 +279,7 @@ async def main():
             await expect(page.locator(f"#{button_id}")).to_be_enabled()
             await expect(page.locator(f"#{button_id} .loading-dots")).to_be_hidden()
             finish_ingest.clear()
+        await page.get_by_role("link", name="Review").click()
         await page.locator("#testweaverButton").click()
         await page.emulate_media(reduced_motion="reduce")
         await page.wait_for_function("document.getElementById('testweaverModal').getAnimations({subtree:true}).length === 0")

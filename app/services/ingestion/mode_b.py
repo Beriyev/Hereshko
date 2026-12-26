@@ -1,6 +1,8 @@
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -9,12 +11,14 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from openai import OpenAIError
 from pydantic import ValidationError
+from requests.exceptions import RequestException
+from youtube_transcript_api import CouldNotRetrieveTranscript, YouTubeTranscriptApi
 
 from app.clients.openrouter_client import openrouter_client, response_text
 from app.config import settings
 from app.core.exceptions import HereshkoError, IngestionError
 from app.core.normalization import Block, Document, SourceLocation, SourceType
-from app.schemas.video import Video
+from app.schemas.video import Video, VideoSegment
 
 
 def extract(path: Path, source_id: str, notebook_id: str, filename: str) -> Document:
@@ -116,7 +120,49 @@ def extract_video(
     except ValidationError as error:
         raise IngestionError("The model returned invalid video segments.") from error
 
-    segments = sorted(video.segments, key=lambda segment: segment.start_seconds)
+    return _build_video_document(link, notebook_id, video.segments, source_id=source_id, title=title)
+
+
+def extract_video_transcript(
+    link: str, notebook_id: str, *, source_id: str | None = None, title: str | None = None,
+) -> Document:
+    url = urlsplit(link)
+    if url.hostname == "youtu.be" or url.path.startswith(("/shorts/", "/embed/", "/live/")):
+        video_id = url.path.rstrip("/").rsplit("/", 1)[-1]
+    else:
+        video_id = parse_qs(url.query).get("v", [""])[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise IngestionError("Enter a YouTube link to a specific video.")
+
+    unavailable = "Could not load a transcript for this video. Turn off Transcript to use video analysis."
+    try:
+        track = next(iter(YouTubeTranscriptApi().list(video_id)), None)
+        if track is None:
+            raise IngestionError(unavailable)
+        segments = [
+            VideoSegment(
+                start_seconds=snippet.start,
+                end_seconds=snippet.start + snippet.duration,
+                explanation=snippet.text,
+            )
+            for snippet in track.fetch()
+            if snippet.duration > 0 and snippet.text.strip()
+        ]
+    except (CouldNotRetrieveTranscript, RequestException, ValidationError) as error:
+        raise IngestionError(unavailable) from error
+    if not segments:
+        raise IngestionError(unavailable)
+
+    document = _build_video_document(link, notebook_id, segments, source_id=source_id, title=title)
+    document.raw_metadata["transcript"] = True
+    return document
+
+
+def _build_video_document(
+    link: str, notebook_id: str, segments: list[VideoSegment], *,
+    source_id: str | None, title: str | None,
+) -> Document:
+    segments = sorted(segments, key=lambda segment: segment.start_seconds)
     blocks = [
         Block(
             type="text",

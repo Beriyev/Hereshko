@@ -3,6 +3,7 @@ import asyncio
 from app.core.chunking import ChildChunk, ParentChunk
 from app.core.exceptions import IngestionError
 from app.core.normalization import Document
+from app.services.rag import mode_b_chunker
 from app.services.rag.chunker import build_children, build_parents
 from app.services.rag.embeddings import embed_children
 from app.services.rag.weaviate_service import WeaviateService
@@ -35,7 +36,12 @@ def _rollback_index(
 
 
 async def index_document(document: Document, weaviate_service: WeaviateService) -> None:
-    parents = await asyncio.to_thread(build_parents, document=document)
+    parent_builder = build_parents
+    child_builder = build_children
+    if document.source_type in mode_b_chunker.SOURCE_TYPES:
+        parent_builder = mode_b_chunker.build_parents
+        child_builder = mode_b_chunker.build_children
+    parents = await asyncio.to_thread(parent_builder, document=document)
     if not parents:
         raise IngestionError("The document has no parent chunks.")
 
@@ -44,7 +50,7 @@ async def index_document(document: Document, weaviate_service: WeaviateService) 
 
     try:
         for parent in parents:
-            children = await asyncio.to_thread(build_children, parent=parent)
+            children = await asyncio.to_thread(child_builder, parent=parent)
             if not children:
                 raise IngestionError("A parent produced no child chunks.")
 

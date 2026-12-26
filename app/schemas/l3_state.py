@@ -26,6 +26,7 @@ class LayerState(BaseModel):
     structured_summary: str
     notebook_id: str
     session_id: str | None = None
+    source_ids: list[str] | None = None
     requirements: list[str] = Field(default_factory=list)
     facts: list[Fact] = Field(default_factory=list)
     seen_parents: set[str] = Field(default_factory=set)

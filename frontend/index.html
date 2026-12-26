@@ -8,7 +8,7 @@
       content="Hereshko — a local-first study and research workspace."
     />
     <title>Hereshko — Study & Research</title>
-    <link rel="stylesheet" href="styles.css?v=43" />
+    <link rel="stylesheet" href="styles.css?v=44" />
     <link rel="stylesheet" href="testweaver.css?v=10" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />
   </head>
@@ -21,7 +21,7 @@
         </a>
 
         <div class="notebook-title">
-          <button class="icon-button menu-trigger" aria-label="Open menu">
+          <button class="icon-button menu-trigger" id="toggleSources" aria-label="Sources" aria-controls="notebookSources" aria-expanded="false">
             <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14" /></svg>
           </button>
           <input id="notebookTitle" class="notebook-title-input" type="text" value="Untitled notebook" maxlength="120" aria-label="Notebook name" />
@@ -32,7 +32,7 @@
       </header>
 
       <main class="workspace">
-        <aside class="panel sources-panel" aria-label="Sources">
+        <aside class="panel sources-panel" id="notebookSources" aria-label="Sources">
           <div class="panel-heading">
             <div>
               <span class="eyebrow">Library</span>
@@ -41,6 +41,7 @@
             <span class="count" id="sourceCount">0</span>
           </div>
 
+          <div class="source-addition" data-notebook-home>
           <label class="upload-zone" id="uploadZone" for="fileInput">
             <input id="fileInput" type="file" multiple accept=".pdf,.txt,.docx,.pptx" />
             <span class="upload-icon">
@@ -58,10 +59,6 @@
                 <label><input type="radio" name="pdfOcr" value="no" checked><span>No</span></label>
               </div>
             </div>
-            <button class="ghost-button deep-summary-button" id="deepSummaryButton" type="button" aria-haspopup="dialog" aria-controls="chapterSummariesModal">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>
-              Deep Summary
-            </button>
           </div>
 
           <div class="youtube-box" id="youtubeBox">
@@ -70,6 +67,13 @@
                 <svg viewBox="0 0 24 24"><path d="m10 8 6 4-6 4V8Z" /></svg>
               </span>
               YouTube source
+              <div class="ocr-setting youtube-transcript">
+                <span id="youtubeTranscriptLabel">Transcript</span>
+                <div class="ocr-options" role="radiogroup" aria-labelledby="youtubeTranscriptLabel">
+                  <label><input type="radio" name="youtubeTranscript" id="youtubeTranscript" value="yes" checked><span>Yes</span></label>
+                  <label><input type="radio" name="youtubeTranscript" id="youtubeNoTranscript" value="no"><span>No</span></label>
+                </div>
+              </div>
             </div>
             <div class="url-input-wrap">
               <input id="youtubeInput" type="url" placeholder="Paste a video URL" />
@@ -101,11 +105,12 @@
             </button>
             <small id="websiteExtractionStatus" class="ingestion-stage" role="status" hidden></small>
           </div>
+          </div>
 
           <div class="source-list-heading">
             <span>Notebook sources</span>
             <div class="source-list-actions">
-              <button id="deleteAllSources" class="delete-all-button" type="button">Delete all</button>
+              <button id="deleteAllSources" class="delete-all-button" type="button" data-notebook-home>Delete all</button>
               <button class="sort-button" aria-label="Sort sources">
                 <svg viewBox="0 0 24 24"><path d="M8 7h12M4 7h.01M8 12h8M4 12h.01M8 17h5M4 17h.01" /></svg>
               </button>
@@ -134,19 +139,26 @@
 
         <section class="center-stage">
           <div class="center-scroll" id="centerScroll">
+            <header class="session-bar" id="sessionBar" hidden>
+              <a class="ghost-button" id="backToSessions">Back to sessions</a>
+              <h2 id="activeSessionName"></h2>
+            </header>
             <section class="summary-card reveal">
               <div class="summary-topline">
                 <div>
                   <span class="eyebrow">Notebook overview</span>
                   <h1 id="generatedTitle">Notebook overview</h1>
                 </div>
-                <button class="ghost-button" id="refreshSummary">
-                  <svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.6 9A7 7 0 0 0 6.3 6.3L4 11M5.4 15a7 7 0 0 0 12.3 2.7L20 13" /></svg>
-                  Refresh
-                </button>
               </div>
               <div id="summaryText">
                 Add a source to generate a short notebook overview.
+              </div>
+              <div class="summary-actions">
+                <button class="ghost-button" id="deepSummaryButton" type="button" aria-haspopup="dialog" aria-controls="chapterSummariesModal">Deep Summary</button>
+                <button class="ghost-button" id="refreshSummary" type="button">
+                  <svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.6 9A7 7 0 0 0 6.3 6.3L4 11M5.4 15a7 7 0 0 0 12.3 2.7L20 13" /></svg>
+                  Refresh
+                </button>
               </div>
               <div class="summary-meta">
                 <span><b id="summarySourceCount">0</b> sources</span>
@@ -154,15 +166,23 @@
               </div>
             </section>
 
-            <section class="conversation" id="conversation" aria-live="polite">
+            <section class="session-library" id="sessionLibrary" aria-labelledby="sessionsHeading">
+              <header class="session-list-heading">
+                <h2 id="sessionsHeading">Sessions</h2>
+                <button class="primary-button" id="newSession" type="button" disabled>New session</button>
+              </header>
+              <div class="session-list" id="sessionList"></div>
+              <p id="sessionStatus" role="status">Loading sessions…</p>
+            </section>
+            <section class="conversation" id="conversation" aria-live="polite" hidden>
               <div class="empty-conversation" id="emptyConversation">
-                <h3>Ask across every source</h3>
+                <h3>Ask across your selected sources</h3>
                 <p>Hereshko retrieves relevant content and grounds each answer in your notebook.</p>
               </div>
             </section>
           </div>
 
-          <div class="composer-wrap">
+          <div class="composer-wrap" id="sessionComposer" hidden>
             <form class="composer" id="chatForm">
               <button type="button" class="mode-button composer-mode" id="modeButton" aria-pressed="false" title="Switch between L0, L1, L2, and L3">
                 <i></i><span id="modeLabel">L1</span>
@@ -218,7 +238,7 @@
           </div>
         </section>
 
-        <aside class="panel studio-panel" aria-label="Studio tools">
+        <aside class="panel studio-panel" id="sessionStudio" aria-label="Studio tools" hidden>
           <div class="panel-heading">
             <div>
               <span class="eyebrow">Create</span>
@@ -309,7 +329,7 @@
           <div class="modal-actions">
             <button class="ghost-button" id="regenerateMap">
               <svg viewBox="0 0 24 24"><path d="M20 6v5h-5M4 18v-5h5M18.6 9A7 7 0 0 0 6.3 6.3L4 11M5.4 15a7 7 0 0 0 12.3 2.7L20 13" /></svg>
-              Regenerate
+              New map
             </button>
             <button class="icon-button" id="closeMindMap" aria-label="Close mind map">
               <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg>
@@ -325,10 +345,22 @@
                 <select class="weaver-field" id="mindMapSource" aria-label="Source for mind map"><option value="">Choose a source</option></select>
               </div>
               <div class="weaver-toolbar-field">
+                <label class="weaver-label" for="savedMindMap">Saved maps</label>
+                <select class="weaver-field" id="savedMindMap" disabled><option value="">No saved maps</option></select>
+              </div>
+              <div class="weaver-toolbar-field">
                 <label class="weaver-label" for="mindMapQuery">Focus</label>
                 <input class="weaver-field" type="text" id="mindMapQuery" aria-label="Query (optional)" placeholder="Optional" />
               </div>
               <button class="primary-button" type="submit" id="generateMap">Generate map</button>
+            </form>
+            <form class="weaver-toolbar map-save-toolbar" id="saveMindMapForm">
+              <div class="weaver-toolbar-field">
+                <label class="weaver-label" for="mindMapSaveTitle">Map title</label>
+                <input class="weaver-field" id="mindMapSaveTitle" required disabled />
+              </div>
+              <button class="weaver-field map-save-button" type="submit" id="saveMindMap" disabled>Save</button>
+              <small id="mindMapSaveStatus" role="status"></small>
             </form>
             <div class="map-hint" id="mapHint" role="status">Choose a source to explore its ideas.</div>
             <div class="map-viewport" id="mapViewport" tabindex="0" aria-label="Mind map. Scroll or drag to move. Control or Command plus scrollwheel to zoom.">
@@ -362,6 +394,20 @@
         </div>
       </section>
     </div>
+
+    <dialog class="session-dialog" id="newSessionDialog" aria-labelledby="newSessionTitle">
+      <form id="newSessionForm">
+        <h2 id="newSessionTitle">New session</h2>
+        <label for="sessionName">Session name</label>
+        <input class="weaver-field" id="sessionName" required maxlength="120" />
+        <fieldset><legend>Sources</legend><div id="sessionSourceOptions"></div></fieldset>
+        <p id="sessionFormError" role="alert"></p>
+        <div class="session-dialog-actions">
+          <button class="ghost-button" id="cancelNewSession" type="button">Cancel</button>
+          <button class="primary-button" type="submit">Create session</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog class="mindmap-modal chapter-dialog" id="chapterSummariesModal" aria-labelledby="chapterSummariesTitle">
       <header class="modal-header">

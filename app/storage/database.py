@@ -2,6 +2,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from app.core.normalization import Document
 
@@ -53,7 +54,40 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_sources_notebook_id
             ON sources(notebook_id);
 
-            DROP TABLE IF EXISTS chat_messages;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_sources_notebook_document
+            ON sources(notebook_id, document_id);
+
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                notebook_id TEXT NOT NULL REFERENCES notebooks(notebook_id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+                PRIMARY KEY (notebook_id, session_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_session_sources (
+                notebook_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                PRIMARY KEY (notebook_id, session_id, document_id),
+                FOREIGN KEY (notebook_id, session_id)
+                    REFERENCES chat_sessions(notebook_id, session_id) ON DELETE CASCADE,
+                FOREIGN KEY (notebook_id, document_id)
+                    REFERENCES sources(notebook_id, document_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS session_messages (
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                notebook_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                FOREIGN KEY (notebook_id, session_id)
+                    REFERENCES chat_sessions(notebook_id, session_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_messages_session
+            ON session_messages(notebook_id, session_id, message_id);
 
             CREATE TABLE IF NOT EXISTS chat_window (
                 pair_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,6 +292,10 @@ def delete_source(document_id: str, notebook_id: str) -> bool:
     now = datetime.now(timezone.utc).isoformat()
 
     with get_connection() as connection:
+        connection.execute(
+            "DELETE FROM chat_session_sources WHERE notebook_id = ? AND document_id = ?",
+            (notebook_id, document_id),
+        )
         cursor = connection.execute(
             """
             DELETE FROM sources
@@ -285,6 +323,7 @@ def delete_all_sources(notebook_id: str) -> int:
     now = datetime.now(timezone.utc).isoformat()
 
     with get_connection() as connection:
+        connection.execute("DELETE FROM chat_session_sources WHERE notebook_id = ?", (notebook_id,))
         cursor = connection.execute(
             "DELETE FROM sources WHERE notebook_id = ?",
             (notebook_id,),
@@ -335,6 +374,101 @@ def get_notebooks() -> list[dict]:
     for notebook in notebooks:
         notebook_list.append(dict(notebook))
     return notebook_list
+
+def create_chat_session(notebook_id: str, name: str, source_ids: list[str]) -> str:
+    session_id = str(uuid4())
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT INTO chat_sessions(notebook_id, session_id, name) VALUES (?, ?, ?)",
+            (notebook_id, session_id, name.strip()),
+        )
+        connection.executemany(
+            "INSERT INTO chat_session_sources(notebook_id, session_id, document_id) VALUES (?, ?, ?)",
+            [(notebook_id, session_id, source_id) for source_id in dict.fromkeys(source_ids)],
+        )
+    return session_id
+
+
+def list_chat_sessions(notebook_id: str) -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT notebook_id, session_id, name
+            FROM chat_sessions
+            WHERE notebook_id = ?
+            ORDER BY name COLLATE NOCASE, session_id
+            """,
+            (notebook_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_chat_session(notebook_id: str, session_id: str) -> dict | None:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT notebook_id, session_id, name FROM chat_sessions WHERE notebook_id = ? AND session_id = ?",
+            (notebook_id, session_id),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_session_source_ids(notebook_id: str, session_id: str) -> list[str] | None:
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT selected.document_id
+            FROM chat_sessions AS session
+            LEFT JOIN chat_session_sources AS selected USING (notebook_id, session_id)
+            WHERE session.notebook_id = ? AND session.session_id = ?
+            ORDER BY selected.document_id
+            """,
+            (notebook_id, session_id),
+        ).fetchall()
+    if not rows:
+        return None
+    return [row["document_id"] for row in rows if row["document_id"] is not None]
+
+
+def save_message(
+    notebook_id: str,
+    session_id: str,
+    role: str,
+    content: str,
+    metadata: dict | None = None,
+) -> int:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO session_messages(notebook_id, session_id, role, content, metadata_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (notebook_id, session_id, role, content, json.dumps(metadata or {})),
+        )
+        if cursor.lastrowid is None:
+            raise RuntimeError("SQLite did not assign a message ID")
+        return cursor.lastrowid
+
+
+def get_session_messages(notebook_id: str, session_id: str) -> list[dict]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT message_id, ROW_NUMBER() OVER (ORDER BY message_id) AS position,
+                   role, content, metadata_json
+            FROM session_messages
+            WHERE notebook_id = ? AND session_id = ?
+            ORDER BY message_id
+            """,
+            (notebook_id, session_id),
+        ).fetchall()
+
+    messages = []
+    for row in rows:
+        message = dict(row)
+        message["metadata"] = json.loads(message.pop("metadata_json"))
+        messages.append(message)
+    return messages
+
 
 def save_exchange(notebook_id: str, session_id: str, question: str, answer: str) -> int:
     with get_connection() as connection:
@@ -426,3 +560,4 @@ def delete_chat_session(notebook_id: str, session_id: str) -> None:
         connection.execute("DELETE FROM chat_window WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))
         connection.execute("DELETE FROM chat_summaries WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))
         connection.execute("DELETE FROM notebook_overviews WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))
+        connection.execute("DELETE FROM chat_sessions WHERE notebook_id = ? AND session_id = ?", (notebook_id, session_id))

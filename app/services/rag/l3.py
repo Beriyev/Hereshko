@@ -92,6 +92,7 @@ async def retrieve(state: LayerState, weaviate_service: WeaviateService):
             seen_parent_ids=seen_parent_ids,
             parent_limit=2,
             embedding=embedding,
+            source_ids=state.source_ids,
         )
         searches.append(search)
 
@@ -238,6 +239,7 @@ async def finalize(state: LayerState, weaviate_service: WeaviateService, thinkin
         notebook_id=state.notebook_id,
         parent_ids=parent_ids,
         limit=None,
+        source_ids=state.source_ids,
     )
     stream = answer_l1(
         notebook_id=state.notebook_id,

@@ -2,6 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from weaviate.classes.query import Filter
+from weaviate.collections.filters import _FilterToGRPC
+
 from app.core.chunking import ChildChunk
 from app.services.rag.weaviate_service import WeaviateService
 
@@ -46,6 +49,36 @@ class ChildOrderTests(unittest.TestCase):
         self.collection.config.get.return_value.properties = [SimpleNamespace(name="order"), SimpleNamespace(name="locations")]
         self.service.create_collection()
         self.collection.config.add_property.assert_not_called()
+
+    def test_source_filter_applies_to_search_and_ordered_children(self):
+        child = SimpleNamespace(properties={**self.properties, "order": 1})
+        self.collection.query.hybrid.return_value.objects = [child]
+        self.collection.query.fetch_objects.return_value.objects = [child]
+        source_ids = ["doc", "another-doc"]
+        source_filter = (
+            Filter.by_property("notebook_id").equal("notebook")
+            & Filter.by_property("document_id").contains_any(source_ids)
+        )
+
+        children = self.service.retrieve_chunks("query", [0.1], "notebook", source_ids=source_ids)
+        self.assertEqual(
+            _FilterToGRPC.convert(self.collection.query.hybrid.call_args.kwargs["filters"]),
+            _FilterToGRPC.convert(source_filter),
+        )
+
+        self.service.get_ordered_children(children, notebook_id="notebook", source_ids=source_ids)
+        self.assertEqual(
+            _FilterToGRPC.convert(self.collection.query.fetch_objects.call_args.kwargs["filters"]),
+            _FilterToGRPC.convert(source_filter & Filter.by_property("parent_id").equal("parent")),
+        )
+
+    def test_empty_source_filter_skips_weaviate(self):
+        self.assertEqual(self.service.retrieve_chunks("query", [0.1], "notebook", source_ids=[]), [])
+        self.assertEqual(
+            self.service.get_ordered_children(notebook_id="notebook", parent_ids=["parent"], source_ids=[]),
+            [],
+        )
+        self.service.client.collections.get.assert_not_called()
 
     def test_new_child_collection_has_order(self):
         self.service.client.collections.exists.side_effect = [True, False]

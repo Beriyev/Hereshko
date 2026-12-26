@@ -7,24 +7,20 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from app.api import routes_extraction, routes_notebooks
+from app.core.summarization import Section
 
 
 class ExtractionPersistenceTests(unittest.IsolatedAsyncioTestCase):
-    def test_chapter_summary_view_preserves_paragraphs_and_locations(self):
-        saved = (
-            "Headings: ['Intro']\nBlock IDs: ['block-1']\n"
-            "Locations: [{'page_number': 2}, {'page_number': 2}]\n"
-            "Summary: First paragraph.\n\nSecond paragraph.\n\n"
-            "Headings: []\nBlock IDs: ['block-2']\n"
-            "Locations: [{'slide_number': 5}]\nSummary: Another section."
-        )
+    def test_chapter_summary_view_returns_saved_sections(self):
+        saved = [Section(
+            section_id=uuid4(), section_name="Intro", type="mode_a",
+            description="First paragraph.\n\nSecond paragraph.", character_range=(0, 40),
+        )]
         with patch.object(routes_notebooks, "list_sources", return_value=[{"document_id": "source"}]), \
-             patch.object(routes_notebooks, "load_chapter_summaries", return_value=saved):
+             patch.object(routes_notebooks, "load_summaries", return_value=saved) as load:
             result = routes_notebooks.get_source_chapter_summaries("notebook", "source")
-        self.assertEqual(result["sections"], [
-            {"title": "Intro", "pages": [2], "slides": [], "summary": "First paragraph.\n\nSecond paragraph."},
-            {"title": "Section 2", "pages": [], "slides": [5], "summary": "Another section."},
-        ])
+        load.assert_called_once_with("source")
+        self.assertEqual(result, {"sections": saved})
 
     async def test_extracted_document_is_indexed_and_saved(self):
         source_id = uuid4()

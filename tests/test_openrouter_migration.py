@@ -1,5 +1,7 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -15,6 +17,7 @@ from app.schemas.testweaver import Result
 from app.services.graphweaver import generator as graph
 from app.services.rag import l0, l1, l2, llm
 from app.services.testweaver import generator as study
+from app.storage import persistence
 
 
 def completion(content):
@@ -78,6 +81,7 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
         )])]
         with (
             patch.object(l0, "resolve", new_callable=AsyncMock, return_value="Resolved question") as resolve,
+            patch.object(routes_chat, "get_chat_session", return_value=None),
             patch.object(llm.client.chat.completions, "create", new_callable=AsyncMock, return_value=stream) as create,
             patch.object(llm, "get_chat_summaries") as get_summaries,
             patch.object(llm, "get_window") as get_window,
@@ -119,7 +123,8 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(l1, "embed_query", new_callable=AsyncMock, return_value=[]),
             patch.object(l2, "embed_query", new_callable=AsyncMock, return_value=[]),
-            patch.object(l2, "decompose", new_callable=AsyncMock, return_value=QueryList(queries=["topic"])),
+            patch.object(l2, "decompose", new_callable=AsyncMock, return_value=QueryList(queries=["topic"])) as decompose,
+            patch.object(routes_chat, "list_sources", return_value=[{"document_id": "on"}, {"document_id": "off"}]),
             patch.object(routes_chat, "load_notebook_summaries", return_value=""),
             patch.object(routes_chat, "build_graph", return_value=Mock(astream=Mock(return_value=empty_graph))),
             patch.object(llm.client.chat.completions, "create", new_callable=AsyncMock, return_value=stream) as create,
@@ -127,7 +132,10 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
             for route in (routes_chat.chat_l0, routes_chat.chat_l1, routes_chat.chat_l2, routes_chat.chat_l3):
                 with self.subTest(route=route.__name__):
                     create.reset_mock()
-                    request = ChatRequest(notebook_id="nb", query="Question", web=True, thinking="low")
+                    request = ChatRequest(
+                        notebook_id="nb", query="Question", web=True, thinking="low",
+                        disabled_source_ids=["off"],
+                    )
                     response = await route(request) if route is routes_chat.chat_l0 else await route(request, service)
                     events = [json.loads(chunk) async for chunk in response.body_iterator]
                     self.assertEqual(events[-1]["response"]["answer"], "Answer")
@@ -136,6 +144,10 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
                         "reasoning": {"effort": "low"},
                         "plugins": [{"id": "web", "engine": "parallel", "mode": "turbo"}],
                     })
+            self.assertEqual([call.kwargs["source_ids"] for call in service.retrieve_l1_chunks.await_args_list],
+                             [["on"], ["on"]])
+            self.assertEqual(decompose.call_args.kwargs["source_ids"], ["on"])
+            self.assertEqual(service.get_ordered_children.call_args.kwargs["source_ids"], ["on"])
             response = await routes_chat.chat_l3(ChatRequest(notebook_id="nb", query="Question"), service)
             events = [json.loads(chunk) async for chunk in response.body_iterator]
             self.assertEqual(events[-1]["response"]["answer"], "Answer")
@@ -159,6 +171,46 @@ class AsyncOpenRouterTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.status_code, 409)
                         self.assertEqual(response.json(), {"detail": "Generate summaries for this source first."})
         client.chat.completions.create.assert_not_called()
+
+    async def test_mindmap_saves_unique_titles_without_generation_or_overwrite(self):
+        app = FastAPI()
+        app.include_router(routes_graphweaver.router)
+        nodes = [{"id": "root", "parent_id": None, "title": "Water", "summary": "A map"}]
+        base = "/notebooks/nb/sources/doc/maps"
+        save = "/notebooks/nb/sources/doc/save_map"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(persistence, "persist_dir", Path(directory)),
+            patch.object(routes_graphweaver, "get_notebook", return_value={"id": "nb"}),
+            patch.object(routes_graphweaver, "list_sources", side_effect=lambda notebook_id: [
+                {"document_id": "doc"}, {"document_id": "other"},
+            ] if notebook_id == "nb" else []),
+            patch.object(routes_graphweaver, "generate_mindmap", return_value={"nodes": nodes}) as generate,
+        ):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+                self.assertEqual((await api.get(base)).json(), {"maps": []})
+                generated = await api.post("/notebooks/nb/mindmap", json={"document_id": "doc"})
+                self.assertEqual(generated.json(), {"nodes": nodes})
+                self.assertEqual((await api.get(base)).json(), {"maps": []})
+
+                response = await api.post(save, json={"title": " Water cycle ", "query": " Water ", "nodes": nodes})
+                saved = {"name": "Water cycle", "query": "Water", "nodes": nodes}
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json(), saved)
+                path = Path(directory) / "doc" / "maps" / "Water cycle.json"
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), saved)
+
+                duplicate = await api.post(save, json={"title": "water cycle", "nodes": []})
+                self.assertEqual(duplicate.status_code, 409)
+                self.assertIn("unique title", duplicate.json()["detail"])
+                invalid = await api.post(save, json={"title": "../Other", "nodes": nodes})
+                self.assertEqual(invalid.status_code, 400)
+                self.assertEqual((await api.get(base)).json(), {"maps": ["Water cycle"]})
+                self.assertEqual((await api.get(f"{base}/Water%20cycle")).json(), saved)
+                self.assertEqual((await api.get("/notebooks/nb/sources/other/maps")).json(), {"maps": []})
+                self.assertEqual((await api.get(f"{base}/Map_3")).status_code, 404)
+                self.assertEqual((await api.get("/notebooks/wrong/sources/doc/maps/Water%20cycle")).status_code, 404)
+        generate.assert_called_once()
 
     async def test_subjective_grading_uses_result_schema(self):
         grade = Result(correctness="correct", score=10)

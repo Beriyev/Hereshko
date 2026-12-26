@@ -1,16 +1,16 @@
-const notebookId = new URLSearchParams(window.location.search).get("notebook_id");
+const pageParams = new URLSearchParams(window.location.search);
+const notebookId = pageParams.get("notebook_id");
+const sessionId = pageParams.get("session_id");
 const apiBaseUrl = window.HERESHKO_API_URL || "http://localhost:8000";
-const sessionKey = `hereshko-session-${notebookId}`;
-let sessionId = sessionStorage.getItem(sessionKey);
-if (!sessionId) {
-  sessionId = window.crypto?.randomUUID?.() || `session-${Date.now()}`;
-  sessionStorage.setItem(sessionKey, sessionId);
-}
+const disabledSourcesKey = `hereshko-disabled-sources-${notebookId}-${sessionId}`;
+const disabledSourceIds = new Set(sessionId ? JSON.parse(sessionStorage.getItem(disabledSourcesKey) || "[]") : []);
+let notebookSources = [];
+let sessionSourceIds = null;
 
-const mindMapCache = new Map();
 let mindMapSources = [];
 let mindMapRoot = null;
 let mindMapBusy = false;
+let currentMindMap = null;
 let mapZoom = 1;
 let mapZoomFrame = null;
 let mapZoomTarget = 1;
@@ -47,6 +47,9 @@ const elements = {
   scroll: document.getElementById("centerScroll"),
   modal: document.getElementById("mindMapModal"),
   map: document.getElementById("map"),
+  savedMap: document.getElementById("savedMindMap"),
+  mapSaveTitle: document.getElementById("mindMapSaveTitle"),
+  mapSaveStatus: document.getElementById("mindMapSaveStatus"),
   mapQuery: document.getElementById("mindMapQuery"),
   prompt: document.getElementById("mindMapPrompt"),
   selectedConcept: document.getElementById("selectedConcept"),
@@ -67,6 +70,12 @@ function showToast(message) {
   toastTimer = setTimeout(() => elements.toast.classList.remove("show"), 2300);
 }
 
+function formatTimestamp(seconds) {
+  const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const remainder = String(Math.floor(seconds % 60)).padStart(2, "0");
+  return `${minutes}:${remainder}`;
+}
+
 function showBottomPanel(title, text, citation = null, images = {}) {
   elements.sourcePreviewTitle.textContent = title;
   renderFormattedText(elements.sourcePreviewText, text, [], images, { sourceExcerpt: true });
@@ -83,17 +92,13 @@ function showBottomPanel(title, text, citation = null, images = {}) {
     if (pages.length) details.push(`Pages ${pages.join(", ")}`);
     if (slides.length) details.push(`Slides ${slides.join(", ")}`);
     if (paragraphs.length) details.push(`Paragraphs ${paragraphs.join(", ")}`);
-    if (timestamps.length) details.push(`Timestamps ${timestamps.join(", ")}s`);
+    if (timestamps.length) details.push(`Timestamps ${timestamps.map(formatTimestamp).join(", ")}`);
   }
   if (citation?.page_number != null) details.push(`Page ${citation.page_number}`);
   if (citation?.paragraph_index != null) details.push(`Paragraph ${citation.paragraph_index}`);
   if (citation?.slide_number != null) details.push(`Slide ${citation.slide_number}`);
   if (citation?.timestamp_seconds != null && Number.isFinite(citation.timestamp_seconds) && citation.timestamp_seconds >= 0) {
-    const seconds = Math.floor(citation.timestamp_seconds);
-    const time = seconds >= 3600
-      ? `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
-      : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    details.push(`Timestamp ${time}`);
+    details.push(`Timestamp ${formatTimestamp(citation.timestamp_seconds)}`);
   }
   if (details.length) metadata.appendChild(document.createTextNode(details.join(" · ")));
   if (citation?.source_url) {
@@ -486,6 +491,18 @@ function renderSources(sources) {
     meta.textContent = sourceMeta(source);
     details.append(title, meta);
 
+    const include = document.createElement("input");
+    include.type = "checkbox";
+    include.className = "source-inclusion";
+    include.setAttribute("aria-label", `Include ${source.title} in chat`);
+    include.checked = !disabledSourceIds.has(source.document_id);
+    include.addEventListener("click", (event) => event.stopPropagation());
+    include.addEventListener("change", () => {
+      if (include.checked) disabledSourceIds.delete(source.document_id);
+      else disabledSourceIds.add(source.document_id);
+      sessionStorage.setItem(disabledSourcesKey, JSON.stringify([...disabledSourceIds]));
+    });
+
     const menu = document.createElement("button");
     menu.className = "source-menu";
     menu.type = "button";
@@ -510,7 +527,7 @@ function renderSources(sources) {
     });
     menu.textContent = "\u2715";
 
-    card.append(icon, details, menu);
+    card.append(icon, details, sessionId ? include : menu);
     card.addEventListener("click", () => {
       document.querySelectorAll(".source-card").forEach((item) => item.classList.remove("active"));
       card.classList.add("active");
@@ -565,7 +582,11 @@ async function loadNotebook() {
     elements.indexHealth.textContent = "Waiting";
     elements.indexHealthBar.style.width = "0%";
   }
-  renderSources(sourcePayload.sources || []);
+  notebookSources = sourcePayload.sources || [];
+  renderSources(sessionSourceIds
+    ? notebookSources.filter((source) => sessionSourceIds.has(source.document_id))
+    : notebookSources);
+  document.getElementById("newSession").disabled = false;
 
   if (notebook.source_count > 0) {
     refreshNotebookOverview({ force: false }).catch((error) => {
@@ -573,6 +594,126 @@ async function loadNotebook() {
     });
   }
 }
+
+function notebookPageUrl(session = "") {
+  const params = new URLSearchParams({ notebook_id: notebookId });
+  if (session) params.set("session_id", session);
+  return `?${params}`;
+}
+
+async function loadSessions() {
+  const status = document.getElementById("sessionStatus");
+  try {
+    const { sessions } = await apiRequest(`/notebooks/${encodeURIComponent(notebookId)}/sessions`);
+    const list = document.getElementById("sessionList");
+    const cards = sessions.map((session) => {
+      const item = document.createElement("article");
+      item.className = "session-list-item";
+      const link = document.createElement("a");
+      link.className = "session-card";
+      link.href = notebookPageUrl(session.session_id);
+      link.textContent = session.name;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-button session-delete";
+      remove.setAttribute("aria-label", `Delete session ${session.name}`);
+      remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V4h6v3m2 0-1 13H8L7 7m3 4v5m4-5v5" /></svg>';
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(`Delete “${session.name}” and its chat history?`)) return;
+        remove.disabled = true;
+        try {
+          await apiRequest(`/notebooks/${encodeURIComponent(notebookId)}/sessions/${encodeURIComponent(session.session_id)}`, {
+            method: "DELETE",
+          });
+          sessionStorage.removeItem(`hereshko-disabled-sources-${notebookId}-${session.session_id}`);
+          item.remove();
+          if (!list.childElementCount) status.textContent = "No sessions yet.";
+          document.getElementById("newSession").focus();
+          showToast("Session deleted");
+        } catch (error) {
+          remove.disabled = false;
+          showToast(`Could not delete session: ${error.message}`);
+        }
+      });
+      item.append(link, remove);
+      return item;
+    });
+    list.replaceChildren(...cards);
+    status.textContent = cards.length ? "" : "No sessions yet.";
+  } catch (error) {
+    status.textContent = `Could not load sessions. ${error.message}`;
+  }
+}
+
+async function openSavedSession() {
+  const session = await apiRequest(
+    `/notebooks/${encodeURIComponent(notebookId)}/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  sessionSourceIds = new Set(session.source_ids);
+  document.getElementById("activeSessionName").textContent = session.name;
+  for (const id of ["sessionBar", "sessionComposer", "sessionStudio", "conversation"]) {
+    document.getElementById(id).hidden = false;
+  }
+  if (session.messages.length) elements.empty.remove();
+  for (const message of session.messages) {
+    const { bubble } = createMessage(message.role, message.content);
+    if (message.role === "assistant") {
+      bubble.classList.remove("typing-bubble");
+      renderFormattedText(bubble, message.content, message.metadata.sources || [], message.metadata.images || {});
+    }
+  }
+  await loadNotebook();
+}
+
+const sessionDialog = document.getElementById("newSessionDialog");
+const sessionForm = document.getElementById("newSessionForm");
+const sessionError = document.getElementById("sessionFormError");
+document.getElementById("backToSessions").href = notebookPageUrl();
+document.getElementById("newSession").addEventListener("click", () => {
+  sessionForm.reset();
+  sessionError.textContent = "";
+  const options = notebookSources.map((source) => {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "source-inclusion";
+    checkbox.name = "source_ids";
+    checkbox.value = source.document_id;
+    checkbox.checked = true;
+    label.append(checkbox, source.title);
+    return label;
+  });
+  document.getElementById("sessionSourceOptions").replaceChildren(...(options.length ? options : ["No indexed sources yet."]));
+  sessionDialog.showModal();
+});
+document.getElementById("cancelNewSession").addEventListener("click", () => sessionDialog.close());
+sessionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = sessionForm.querySelector('[type="submit"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  sessionError.textContent = "";
+  try {
+    const session = await apiRequest(`/notebooks/${encodeURIComponent(notebookId)}/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: document.getElementById("sessionName").value.trim(),
+        source_ids: new FormData(sessionForm).getAll("source_ids"),
+      }),
+    });
+    window.location.assign(notebookPageUrl(session.session_id));
+  } catch (error) {
+    sessionError.textContent = error.message;
+    button.disabled = false;
+  }
+});
+
+const sourcesToggle = document.getElementById("toggleSources");
+sourcesToggle.addEventListener("click", () => {
+  const visible = document.getElementById("notebookSources").classList.toggle("mobile-open");
+  sourcesToggle.setAttribute("aria-expanded", String(visible));
+});
 
 async function refreshNotebookOverview({ force = false } = {}) {
   elements.summaryText.classList.add("refreshing");
@@ -920,7 +1061,7 @@ function createChatPreview(write) {
 
 async function submitPrompt(prompt) {
   const cleanPrompt = prompt.trim();
-  if (!cleanPrompt || isStreaming) return;
+  if (!cleanPrompt || isStreaming || !sessionSourceIds) return;
 
   isStreaming = true;
   const web = elements.form.elements.web.value === "yes";
@@ -969,6 +1110,7 @@ async function submitPrompt(prompt) {
       notebook_id: notebookId,
       query: cleanPrompt,
       session_id: sessionId,
+      disabled_source_ids: [...disabledSourceIds],
       mode: chatMode,
       web,
       thinking,
@@ -1129,14 +1271,19 @@ document.getElementById("addYoutube").addEventListener("click", async (event) =>
 
   const box = document.getElementById("youtubeBox");
   const status = document.getElementById("youtubeExtractionStatus");
+  const transcript = document.getElementById("youtubeTranscript");
+  const noTranscript = document.getElementById("youtubeNoTranscript");
   const formData = new FormData();
   formData.append("url", url);
   formData.append("notebook_id", notebookId);
+  formData.append("transcript", String(transcript.checked));
   box.classList.add("loading");
   box.setAttribute("aria-busy", "true");
   button.classList.add("loading");
   button.disabled = true;
   input.disabled = true;
+  transcript.disabled = true;
+  noTranscript.disabled = true;
   status.textContent = "Preparing YouTube source";
   status.hidden = false;
 
@@ -1155,6 +1302,8 @@ document.getElementById("addYoutube").addEventListener("click", async (event) =>
     button.classList.remove("loading");
     button.disabled = false;
     input.disabled = false;
+    transcript.disabled = false;
+    noTranscript.disabled = false;
   }
 });
 
@@ -1244,11 +1393,8 @@ function updateMindMapSources(sources) {
     option.textContent = "No sources yet";
     select.appendChild(option);
   }
-  for (const id of mindMapCache.keys()) {
-    if (!sources.some((source) => source.document_id === id)) mindMapCache.delete(id);
-  }
   setMindMapBusy(mindMapBusy);
-  if (select.value !== previous || !sources.length) showSelectedMindMap();
+  if (select.value !== previous && elements.modal.classList.contains("open")) showSavedMindMaps();
 }
 
 function resetMapConcept() {
@@ -1470,24 +1616,84 @@ function fitMindMap() {
   viewport.scrollTop = 0;
 }
 
-function setMindMapBusy(busy) {
+function setMindMapBusy(busy, busyLabel = "Generating…") {
   mindMapBusy = busy;
   const select = document.getElementById("mindMapSource");
   select.disabled = busy || !mindMapSources.length;
   elements.mapQuery.disabled = busy || !mindMapSources.length;
   document.getElementById("generateMap").disabled = busy || !mindMapSources.length;
-  document.getElementById("generateMap").textContent = busy ? "Generating…" : "Generate map";
+  document.getElementById("generateMap").textContent = busy ? busyLabel : "Generate map";
   document.getElementById("regenerateMap").disabled = busy || !mindMapSources.length;
+  elements.savedMap.disabled = busy || elements.savedMap.options.length <= 1;
+  elements.mapSaveTitle.disabled = busy || !currentMindMap;
+  document.getElementById("saveMindMap").disabled = busy || !currentMindMap;
   elements.map.setAttribute("aria-busy", String(busy));
 }
 
-function showSelectedMindMap() {
-  const sourceId = document.getElementById("mindMapSource").value;
-  const cached = mindMapCache.get(sourceId)?.get(elements.mapQuery.value.trim());
-  document.getElementById("mapHint").textContent = "Expand with + · Drag to pan · Scroll to move · Ctrl/⌘ + wheel to zoom";
-  if (cached) renderMindMap(cached);
-  else showMapMessage(mindMapSources.length ? "Break your sources down." : "Your map starts with a source",
-    mindMapSources.length ? "Choose a source above, then generate its mind map." : "Add a document, website, or video to this notebook first.");
+function showMindMap(payload, sourceId, query = payload.query) {
+  renderMindMap(mindMapTree(payload.nodes));
+  currentMindMap = { sourceId, query, nodes: payload.nodes };
+  elements.mapSaveTitle.value = payload.name || "";
+  elements.mapSaveStatus.textContent = "";
+  document.getElementById("mapHint").textContent =
+    `${payload.nodes.length} concepts · Expand with + · Drag to pan · Scroll to move · Ctrl/⌘ + wheel to zoom`;
+}
+
+async function showSavedMindMaps(selectedName) {
+  const source = document.getElementById("mindMapSource");
+  const sourceId = source.value;
+  const savedMap = elements.savedMap;
+  const previous = selectedName ?? (savedMap.dataset.sourceId === sourceId ? savedMap.value : "");
+  const mapIsOpen = currentMindMap?.sourceId === sourceId;
+  savedMap.dataset.sourceId = sourceId;
+  savedMap.replaceChildren(new Option("No saved maps", ""));
+  savedMap.disabled = true;
+  if (!mapIsOpen) {
+    currentMindMap = null;
+    elements.mapSaveTitle.value = "";
+    elements.mapSaveStatus.textContent = "";
+    setMindMapBusy(mindMapBusy);
+    showMapMessage(sourceId ? "Break your sources down." : "Your map starts with a source",
+      sourceId ? "Open a saved map or generate a new one." : "Add a document, website, or video to this notebook first.");
+  }
+  if (!sourceId) return;
+
+  try {
+    const path = `/notebooks/${notebookId}/sources/${encodeURIComponent(sourceId)}/maps`;
+    const { maps } = await apiRequest(path);
+    if (source.value !== sourceId) return;
+    savedMap.replaceChildren(new Option(maps.length ? "Choose a map" : "No saved maps", ""),
+      ...maps.map((name) => new Option(name, name)));
+    savedMap.disabled = mindMapBusy || !maps.length;
+    if (maps.includes(previous)) {
+      savedMap.value = previous;
+      if (!mapIsOpen) await loadSelectedMindMap();
+    }
+  } catch (error) {
+    if (source.value === sourceId) showToast(`Could not load saved maps: ${error.message}`);
+  }
+}
+
+async function loadSelectedMindMap() {
+  const source = document.getElementById("mindMapSource");
+  const sourceId = source.value;
+  const name = elements.savedMap.value;
+  if (!name) return;
+  currentMindMap = null;
+  elements.mapSaveTitle.value = "";
+  setMindMapBusy(false);
+  const isSelected = () => source.value === sourceId && elements.savedMap.value === name && !mindMapBusy;
+  try {
+    const path = `/notebooks/${notebookId}/sources/${encodeURIComponent(sourceId)}/maps/${encodeURIComponent(name)}`;
+    const payload = await apiRequest(path);
+    if (isSelected()) {
+      elements.mapQuery.value = payload.query || "";
+      showMindMap(payload, sourceId);
+      setMindMapBusy(false);
+    }
+  } catch (error) {
+    if (isSelected()) showMapMessage("Couldn't open this map", error.message);
+  }
 }
 
 async function generateSelectedMindMap() {
@@ -1496,6 +1702,10 @@ async function generateSelectedMindMap() {
   const query = elements.mapQuery.value.trim();
   const request = { document_id: sourceId };
   if (query) request.query = query;
+  currentMindMap = null;
+  elements.savedMap.value = "";
+  elements.mapSaveTitle.value = "";
+  elements.mapSaveStatus.textContent = "";
   setMindMapBusy(true);
   showMapMessage("Connecting the ideas", "Building a mind map from your selected source…", true);
   document.getElementById("mapHint").textContent = "";
@@ -1505,13 +1715,8 @@ async function generateSelectedMindMap() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     });
-    const root = mindMapTree(payload.nodes);
-    if (!mindMapSources.some((source) => source.document_id === sourceId)) return;
-    if (!mindMapCache.has(sourceId)) mindMapCache.set(sourceId, new Map());
-    mindMapCache.get(sourceId).set(query, root);
     if (document.getElementById("mindMapSource").value === sourceId) {
-      renderMindMap(root);
-      document.getElementById("mapHint").textContent = `${payload.nodes.length} concepts · Expand with + · Drag to pan · Ctrl/⌘ + wheel to zoom`;
+      showMindMap(payload, sourceId, query);
     }
   } catch (error) {
     showMapMessage("Couldn't generate this map", `${error.message} Try Generate map again.`);
@@ -1522,11 +1727,39 @@ async function generateSelectedMindMap() {
   }
 }
 
+async function saveSelectedMindMap(event) {
+  event.preventDefault();
+  if (mindMapBusy || !currentMindMap) return;
+  const { sourceId, query, nodes } = currentMindMap;
+  const title = elements.mapSaveTitle.value.trim();
+  if (!title) {
+    elements.mapSaveStatus.textContent = "Enter a map title.";
+    return;
+  }
+  setMindMapBusy(true, "Saving…");
+  elements.mapSaveStatus.textContent = "";
+  try {
+    const payload = await apiRequest(`/notebooks/${notebookId}/sources/${encodeURIComponent(sourceId)}/save_map`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, query, nodes }),
+    });
+    if (currentMindMap?.sourceId !== sourceId) return;
+    elements.mapSaveTitle.value = payload.name;
+    elements.mapSaveStatus.textContent = `Saved ${payload.name}.`;
+    await showSavedMindMaps(payload.name);
+  } catch (error) {
+    elements.mapSaveStatus.textContent = error.message;
+  } finally {
+    setMindMapBusy(false);
+  }
+}
+
 function openMindMap() {
   elements.modal.classList.add("open");
   elements.modal.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
-  if (!mindMapBusy) showSelectedMindMap();
+  if (!mindMapBusy) showSavedMindMaps();
   requestAnimationFrame(fitMindMap);
   document.getElementById("closeMindMap").focus();
 }
@@ -1557,6 +1790,7 @@ let chapterRequest;
 let chapterView = "summaries";
 
 async function showChapterSummaries(generate = false) {
+  if (generate && !sessionSourceIds) return;
   chapterRequest?.abort();
   const controller = new AbortController();
   chapterRequest = controller;
@@ -1585,7 +1819,7 @@ async function showChapterSummaries(generate = false) {
     const sections = await apiRequest(path, { method: generate ? "POST" : "GET", signal: controller.signal });
     if (controller.signal.aborted) return;
     if (!sections.length) {
-      status.textContent = "Generate summaries to build this source’s study guide.";
+      status.textContent = sessionSourceIds ? "Generate summaries to build this source’s study guide." : "No deep summaries have been generated for this source.";
       return;
     }
     generateChapterSummaries.textContent = "Regenerate summaries";
@@ -1696,6 +1930,7 @@ async function showChapterSummaries(generate = false) {
 
 function openSourceGuide(view) {
   chapterView = view;
+  generateChapterSummaries.hidden = !sessionSourceIds;
   document.getElementById("chapterSummariesTitle").textContent =
     view === "formulae" ? "Formulae sheet" : view === "procedures" ? "Procedures" : "Source summaries";
   const previous = chapterSource.value;
@@ -1720,8 +1955,9 @@ document.getElementById("mindMapForm").addEventListener("submit", (event) => {
   generateSelectedMindMap();
 });
 document.getElementById("regenerateMap").addEventListener("click", generateSelectedMindMap);
-document.getElementById("mindMapSource").addEventListener("change", showSelectedMindMap);
-elements.mapQuery.addEventListener("input", showSelectedMindMap);
+document.getElementById("mindMapSource").addEventListener("change", () => showSavedMindMaps());
+elements.savedMap.addEventListener("change", loadSelectedMindMap);
+document.getElementById("saveMindMapForm").addEventListener("submit", saveSelectedMindMap);
 document.getElementById("mapZoomOut").addEventListener("click", () => animateMapZoom((mapZoomFrame === null ? mapZoom : mapZoomTarget) - 0.1));
 document.getElementById("mapZoomIn").addEventListener("click", () => animateMapZoom((mapZoomFrame === null ? mapZoom : mapZoomTarget) + 0.1));
 document.getElementById("mapFit").addEventListener("click", fitMindMap);
@@ -1803,11 +2039,31 @@ document.getElementById("askFromMap").addEventListener("click", () => {
   submitPrompt(prompt);
 });
 
-showSelectedMindMap();
 setMindMapBusy(false);
 if (notebookId) {
-  loadNotebook().catch((error) => {
+  document.querySelector(".workspace").classList.toggle("notebook-home", !sessionId);
+  document.querySelectorAll("[data-notebook-home]").forEach((element) => { element.hidden = Boolean(sessionId); });
+  document.getElementById("sessionLibrary").hidden = Boolean(sessionId);
+  const loading = sessionId ? openSavedSession() : Promise.all([loadNotebook(), loadSessions()]);
+  loading.catch((error) => {
+    if (sessionId) {
+      document.getElementById("sessionBar").hidden = false;
+      document.getElementById("activeSessionName").textContent = "Could not open session";
+    }
     showToast(`Could not load notebook: ${error.message}`);
+  });
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible" || !sessionSourceIds) return;
+    try {
+      const { sources } = await apiRequest(`/notebooks/${encodeURIComponent(notebookId)}/sources`);
+      const selected = sources.filter((source) => sessionSourceIds.has(source.document_id));
+      if (selected.length !== mindMapSources.length) {
+        renderSources(selected);
+        elements.sourcePreview.hidden = true;
+      }
+    } catch (error) {
+      console.warn(error.message);
+    }
   });
 } else {
   window.location.replace("notebooks.html");

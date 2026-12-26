@@ -44,7 +44,10 @@ class AssessAndPlanTests(unittest.IsolatedAsyncioTestCase):
             retrieve_l1_chunks=AsyncMock(side_effect=[[first], [sibling], [second]]),
             get_ordered_children=Mock(return_value=[first, sibling, second]),
         )
-        state = LayerState(query="question", structured_summary="", notebook_id="n", current_queries=["first", "sibling"])
+        state = LayerState(
+            query="question", structured_summary="", notebook_id="n",
+            source_ids=["allowed"], current_queries=["first", "sibling"],
+        )
         with patch("app.services.rag.l3.embed_queries", new_callable=AsyncMock, return_value=[[0.1], [0.2]]) as embed:
             state = state.model_copy(update=await retrieve(state, service))
         embed.assert_awaited_once_with(["first", "sibling"])
@@ -61,6 +64,7 @@ class AssessAndPlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.current_chunks[0].parent_id, "P2")
         self.assertEqual(state.parent_map, {"P1": "real-a", "P2": "real-b"})
         self.assertEqual(service.retrieve_l1_chunks.call_args.kwargs["seen_parent_ids"], ["real-a"])
+        self.assertEqual(service.retrieve_l1_chunks.call_args.kwargs["source_ids"], ["allowed"])
         state.parent_map["P3"] = "unseen-parent"
         state.facts = [
             Fact(fact_id="f1", fact_description="first", parent_id="P1"),
@@ -74,7 +78,9 @@ class AssessAndPlanTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.rag.l3.answer_l1", answer):
             self.assertEqual([event async for event in finalize(state, service)], [{"type": "done"}])
-        service.get_ordered_children.assert_called_once_with(notebook_id="n", parent_ids=["real-a", "real-b"], limit=None)
+        service.get_ordered_children.assert_called_once_with(
+            notebook_id="n", parent_ids=["real-a", "real-b"], limit=None, source_ids=["allowed"],
+        )
 
     async def test_initial_planner_uses_combined_assessment(self):
         state = LayerState(query="question", structured_summary="summary", notebook_id="n")

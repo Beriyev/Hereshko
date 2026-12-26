@@ -35,10 +35,10 @@ async def upload_website(url: str = Form(...), notebook_id: str = Form(...)) -> 
 
 
 @router.post("/youtube", status_code=201)
-async def upload_youtube(url: str = Form(...), notebook_id: str = Form(...)) -> dict:
+async def upload_youtube(url: str = Form(...), notebook_id: str = Form(...), transcript: bool = Form(False)) -> dict:
     if await asyncio.to_thread(get_notebook, notebook_id) is None:
         raise HTTPException(status_code=404, detail="Notebook not found.")
     try:
-        return await asyncio.to_thread(store_youtube, url, notebook_id)
+        return await asyncio.to_thread(store_youtube, url, notebook_id, transcript=transcript)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

@@ -21,7 +21,9 @@ async def L1_testweaver(
     )
 
 
-async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGenerator[dict[str,Any], None]:
+async def l1(
+    request: ChatRequest, weaviate_service: WeaviateService, *, source_ids: list[str] | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
     query = request.query
     if request.session_id:
         query = await resolve(request.notebook_id, request.session_id, query)
@@ -31,6 +33,7 @@ async def l1(request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGe
         query=query,
         notebook_id=request.notebook_id,
         embedding=embedded_query,
+        source_ids=source_ids,
     )
     if not children and not request.web:
         raise RetrievalError("No chunks retrieved for L1.")

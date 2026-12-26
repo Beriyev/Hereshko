@@ -137,68 +137,52 @@ async def _build_document(document, source_id: str, notebook_id: str, filename: 
             if image is None:
                 continue
         
-        block_type = "null"
+        if not isinstance(item, DocItem):
+            continue
 
-        if isinstance(item,DocItem):
-            label = item.label.value
-
+        label = item.label.value
+        heading_level = None
+        if isinstance(item, TextItem):
             if label == "section_header":
                 block_type = "heading"
             elif label == "list_item":
                 block_type = "list"
             elif label == "code":
                 block_type = "code"
-            elif label == "table":
-                block_type = "table"
-            elif label == "picture":
-                block_type = "image"
             elif label in ("text", "paragraph", "title", "caption", "formula"):
                 block_type = "text"
             else:
                 continue
+            text = item.text
+            heading_level = item.level if isinstance(item, SectionHeaderItem) else None
+        elif label == "table" and isinstance(item, TableItem):
+            block_type = "table"
+            text = item.export_to_html(doc=document)
+        elif label == "picture" and isinstance(item, PictureItem) and image is not None:
+            block_type = "image"
+            caption = item.caption_text(document) or "Figure from the source document."
+            text = f"|image|{source_id}:{block_id}|/image|\n{caption}"
+        else:
+            continue
 
-            locations = [
-                SourceLocation(slide_number=provenance.page_no) if source_type == SourceType.PPTX
-                else SourceLocation(page_number=provenance.page_no)
-                for provenance in item.prov
-            ]
-
-            if block_type in ["heading","list","code","text"] and isinstance(item,TextItem):
-                text = item.text
-                block = Block(
-                    block_id=block_id,
-                    type=block_type,
-                    text=text,
-                    heading_level=item.level if isinstance(item, SectionHeaderItem) else None,
-                    heading_path=heading_path,
-                    locations=locations,
-                )
-                blocks_list.append(block)
-            elif block_type == "table" and isinstance(item,TableItem):
-                text = item.export_to_html(doc = document)
-                block = Block(
-                    block_id=block_id,
-                    type=block_type,
-                    text=text,
-                    heading_level=None,
-                    heading_path=heading_path,
-                    locations=locations,
-                )
-                blocks_list.append(block)   
-            elif block_type == "image" and isinstance(item, PictureItem) and image is not None:
-                caption = item.caption_text(document) or "Figure from the source document."
-                block = Block(
-                    block_id=block_id,
-                    type="image",
-                    text=f"|image|{source_id}:{block_id}|/image|\n{caption}",
-                    heading_level=None,
-                    heading_path=heading_path,
-                    locations=locations
-                )
-                image_directory = document_directory(source_id) / "images"
-                image_directory.mkdir(parents=True, exist_ok=True)
-                image.save(image_directory / f"{block_id}.png", format="PNG")
-                blocks_list.append(block)
+        locations = [
+            SourceLocation(slide_number=provenance.page_no) if source_type == SourceType.PPTX
+            else SourceLocation(page_number=provenance.page_no)
+            for provenance in item.prov
+        ]
+        block = Block(
+            block_id=block_id,
+            type=block_type,
+            text=text,
+            heading_level=heading_level,
+            heading_path=heading_path,
+            locations=locations,
+        )
+        if block_type == "image" and image is not None:
+            image_directory = document_directory(source_id) / "images"
+            image_directory.mkdir(parents=True, exist_ok=True)
+            image.save(image_directory / f"{block_id}.png", format="PNG")
+        blocks_list.append(block)
 
     document = Document(
         document_id=source_id,

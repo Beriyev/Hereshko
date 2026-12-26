@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from base64 import b64decode
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,6 +11,7 @@ from playwright.async_api import async_playwright, expect
 
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 SOURCE_ID = "a" * 32
+OTHER_SOURCE_ID = "b" * 32
 BLOCK_ID = "550e8400-e29b-41d4-a716-446655440000"
 IMAGE_PATH = f"/sources/prepared/{SOURCE_ID}/images/{BLOCK_ID}"
 DESCRIPTION_PATH = f"/chat/images/{SOURCE_ID}/{BLOCK_ID}"
@@ -25,6 +27,10 @@ async def main():
         requested_images = set()
         requested_placeholders = []
         description_available = True
+        saved_session = {"session_id": "review", "name": "Review"}
+        saved_messages = []
+        removed_sessions = set()
+        removed_sources = set()
 
         async def respond(route):
             url = urlparse(route.request.url)
@@ -46,7 +52,13 @@ async def main():
                     )
                     response = {"answer": answer, "images": {BLOCK_ID: SOURCE_ID}, "sources": [
                         {"marker": 1, "source_name": "Paper", "source_type": "pdf", "locations": [{"page_number": 3}, {"page_number": 4}], "content": "Paper excerpt"},
-                        {"marker": 2, "source_name": "Video", "source_type": "youtube", "timestamp_seconds": 0, "source_url": "https://example.com/watch", "content": "Video excerpt"},
+                        {
+                            "marker": 2, "source_name": "Video", "source_type": "youtube",
+                            "timestamp_seconds": 0, "locations": [
+                                {"timestamp_seconds": 65.5}, {"timestamp_seconds": 3661},
+                            ],
+                            "source_url": "https://example.com/watch", "content": "Video excerpt",
+                        },
                     ]}
                     await route.fulfill(content_type="application/x-ndjson", body="\n".join([
                         json.dumps({"type": "delta", "text": answer}),
@@ -61,17 +73,101 @@ async def main():
                 elif "/images/" in url.path:
                     requested_images.add(url.path)
                     await route.fulfill(status=200, content_type="image/png", body=PNG)
+                elif url.path.endswith("/sessions"):
+                    if route.request.method == "POST":
+                        assert route.request.post_data_json == {
+                            "name": "New review", "source_ids": [SOURCE_ID, OTHER_SOURCE_ID],
+                        }
+                        saved_session["name"] = "New review"
+                        await route.fulfill(status=201, json=saved_session)
+                    else:
+                        sessions = [
+                            saved_session,
+                            {"session_id": "notes", "name": "Notes"},
+                            {"session_id": "practice", "name": "Practice"},
+                            {"session_id": "revision", "name": "Revision"},
+                        ]
+                        await route.fulfill(json={"sessions": [item for item in sessions if item["session_id"] not in removed_sessions]})
+                elif url.path.endswith("/sessions/review"):
+                    await route.fulfill(json={
+                        **saved_session,
+                        "source_ids": [source_id for source_id in (SOURCE_ID, OTHER_SOURCE_ID) if source_id not in removed_sources],
+                        "messages": saved_messages,
+                    })
+                elif "/sessions/" in url.path and route.request.method == "DELETE":
+                    removed_sessions.add(url.path.rsplit("/", 1)[-1])
+                    await route.fulfill(json={"status": "deleted"})
                 elif url.path.endswith("/sources"):
-                    await route.fulfill(json={"sources": []})
+                    sources = [
+                        {"document_id": SOURCE_ID, "title": "Paper", "source_type": "pdf", "metadata": {}},
+                        {"document_id": OTHER_SOURCE_ID, "title": "Other source", "source_type": "txt", "metadata": {}},
+                    ]
+                    await route.fulfill(json={"sources": [source for source in sources if source["document_id"] not in removed_sources]})
+                elif "/sources/" in url.path and route.request.method == "DELETE":
+                    removed_sources.add(url.path.rsplit("/", 1)[-1])
+                    await route.fulfill(json={"status": "deleted"})
                 elif url.path.endswith("/summary"):
-                    await route.fulfill(json={"title": "Notes", "summary": "Notes", "source_count": 0, "updated_at": "2026-10-12T00:00:00Z"})
+                    await route.fulfill(json={"title": "Notes", "summary": "Whole notebook overview", "source_count": 2, "updated_at": "2026-10-12T00:00:00Z"})
                 else:
-                    await route.fulfill(json={"notebook_id": "test", "title": "Notes", "source_count": 0})
+                    await route.fulfill(json={"notebook_id": "test", "title": "Notes", "source_count": 2})
             else:
                 await route.abort()
 
         await page.route("**/*", respond)
         await page.goto("http://citations.test/index.html?notebook_id=test")
+        await expect(page.locator("#summaryText")).to_have_text("Whole notebook overview")
+        assert await page.locator(".summary-card").evaluate("""card => {
+            const meta = card.querySelector(".summary-meta").getBoundingClientRect();
+            const deep = card.querySelector("#deepSummaryButton").getBoundingClientRect();
+            const refresh = card.querySelector("#refreshSummary").getBoundingClientRect();
+            return deep.bottom <= meta.top && refresh.bottom <= meta.top && deep.left === meta.left
+                && refresh.left > deep.right && refresh.top < deep.bottom;
+        }""")
+        await expect(page.get_by_role("link", name="Review")).to_be_visible()
+        await expect(page.locator(".session-card")).to_have_count(4)
+        assert await page.locator("#sessionLibrary").evaluate("""library => {
+            const cards = [...library.querySelectorAll(".session-card")];
+            const boxes = cards.map(card => card.getBoundingClientRect());
+            const heading = library.querySelector("h2");
+            const button = library.querySelector("#newSession");
+            const font = getComputedStyle(heading).fontFamily;
+            const textMiddle = element => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                const box = range.getBoundingClientRect();
+                return box.top + box.height / 2;
+            };
+            return boxes.every(box => Math.abs(box.width - box.height) < 1)
+                && boxes[0].top === boxes[1].top && boxes[1].top === boxes[2].top
+                && boxes[3].top > boxes[2].top
+                && Math.abs(textMiddle(heading) - textMiddle(button)) < 3
+                && Math.abs(textMiddle(cards[0]) - (boxes[0].top + boxes[0].height / 2)) < 3
+                && getComputedStyle(cards[0]).textAlign === "center"
+                && button.getBoundingClientRect().width < library.clientWidth / 3
+                && getComputedStyle(button).fontFamily === font
+                && getComputedStyle(cards[0]).fontFamily === font;
+        }""")
+        await expect(page.locator("#chatForm")).to_be_hidden()
+        await expect(page.locator("#uploadZone")).to_be_visible()
+        await page.get_by_role("button", name="New session").click()
+        session_dialog = page.get_by_role("dialog", name="New session")
+        source_option = session_dialog.get_by_role("checkbox", name="Paper")
+        await expect(source_option).to_have_class("source-inclusion")
+        await expect(source_option).to_have_css("background-size", "100% 100%")
+        await source_option.uncheck()
+        await expect(source_option).to_have_css("background-size", "0% 100%")
+        await source_option.check()
+        cancel = await session_dialog.get_by_role("button", name="Cancel").bounding_box()
+        create = await session_dialog.get_by_role("button", name="Create session").bounding_box()
+        assert cancel["y"] == create["y"] and cancel["height"] == create["height"]
+        assert abs(cancel["width"] - create["width"]) < 1
+        await page.get_by_label("Session name").fill("New review")
+        await page.get_by_role("button", name="Create session").click()
+        await expect(page.locator("#activeSessionName")).to_have_text("New review")
+        await expect(page.locator("#summaryText")).to_have_text("Whole notebook overview")
+        await expect(page.locator("#uploadZone")).to_be_hidden()
+        await expect(page.locator("#deleteAllSources")).to_be_hidden()
+        await expect(page.locator(".source-menu")).to_have_count(0)
         await page.emulate_media(reduced_motion="no-preference")
         await page.evaluate("""() => {
             const fetchResponse = window.fetch.bind(window);
@@ -97,10 +193,21 @@ async def main():
         await expect(web_no).to_be_checked()
         await web_no.press("ArrowLeft")
         await expect(web_yes).to_be_checked()
+        include_source = page.get_by_role("checkbox", name="Include Other source in chat")
+        await expect(include_source).to_be_checked()
+        await expect(include_source).to_have_css("background-image", re.compile("repeating-linear-gradient"))
+        await expect(include_source).to_have_css("background-size", "100% 100%")
+        await expect(include_source).to_have_css("transition-property", "background-size")
+        await expect(include_source).to_have_css("border-radius", "4px")
+        await include_source.uncheck()
+        await expect(include_source).to_have_css("background-size", "0% 100%")
+        await include_source.check()
+        await include_source.uncheck()
         await page.locator("#chatInput").fill("Question")
         async with page.expect_request(lambda request: request.url.endswith("/chat/l1")) as sent:
             await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
         assert (await sent.value).post_data_json["web"] is True
+        assert (await sent.value).post_data_json["disabled_source_ids"] == [OTHER_SOURCE_ID]
         await expect(web_yes).to_be_disabled()
         bubble = page.locator(".chat-row.assistant .message-bubble")
         await expect(bubble).to_contain_text("A fact ||[1]||")
@@ -156,7 +263,8 @@ async def main():
         await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Pages 3, 4")
         await page.locator("#closeSourcePreview").click()
         await buttons.nth(1).click()
-        await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Timestamp 0:00")
+        await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Timestamp 00:00")
+        await expect(page.locator("#sourcePreviewMetadata")).to_contain_text("Timestamps 01:05, 61:01")
         await expect(page.locator("#sourcePreviewMetadata a")).to_have_attribute("href", "https://example.com/watch")
         await expect(page.locator(".answer-sources")).to_have_count(0)
 
@@ -205,7 +313,28 @@ async def main():
             await page.locator("#chatForm").evaluate("form => form.requestSubmit()")
         body = (await sent.value).post_data_json
         assert body["mode"] == "l0" and body["web"] is False
+        assert body["session_id"] == "review"
+        assert body["disabled_source_ids"] == [OTHER_SOURCE_ID]
         await expect(page.locator(".chat-row.assistant .message-bubble")).to_have_text("Direct answer")
+        saved_messages.extend([
+            {"role": "user", "content": "Direct question", "metadata": {}},
+            {"role": "assistant", "content": "Direct answer", "metadata": {}},
+        ])
+        await page.reload()
+        await expect(page.locator("#conversation .message-bubble")).to_have_text(["Direct question", "Direct answer"])
+        await page.set_viewport_size({"width": 1440, "height": 900})
+        await page.get_by_role("link", name="Back to sessions").click()
+        await expect(page.get_by_role("link", name="New review")).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.accept())
+        await page.get_by_role("button", name="Delete session Revision").click()
+        await expect(page.get_by_role("link", name="Revision", exact=True)).to_have_count(0)
+        page.once("dialog", lambda dialog: dialog.accept())
+        await page.get_by_role("button", name="Remove Other source").click()
+        await expect(page.get_by_role("button", name="Remove Other source")).to_have_count(0)
+        await page.get_by_role("link", name="New review").click()
+        await expect(page.get_by_role("checkbox", name="Include Paper in chat")).to_be_visible()
+        await expect(page.get_by_role("checkbox", name="Include Other source in chat")).to_have_count(0)
+        await expect(page.locator("#conversation .message-bubble")).to_have_text(["Direct question", "Direct answer"])
         assert not requested_placeholders, requested_placeholders
         assert not errors, errors
         await browser.close()

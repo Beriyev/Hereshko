@@ -169,18 +169,18 @@ class WeaviateService:
     async def retrieve_l1_chunks(
         self, query: str, notebook_id: str, seen_parent_ids: list[str] | None = None,
         parent_limit: int = 3, *, embedding: list[float],
-    ) -> list[ChildChunk]: #copy pasted from l1
+        source_ids: list[str] | None = None,
+    ) -> list[ChildChunk]:
         from app.services.rag.reranker import rerank_chunks
 
-        weaviate_service = self
-
         retrieved_chunks = await asyncio.to_thread(
-            weaviate_service.retrieve_chunks,
+            self.retrieve_chunks,
             query=query,
             embeddings=embedding,
             notebook_id=notebook_id,
             limit=30,
             seen_parent_ids=seen_parent_ids,
+            source_ids=source_ids,
         )
         if not retrieved_chunks:
             return []
@@ -197,12 +197,10 @@ class WeaviateService:
 
         reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
 
-        children = await asyncio.to_thread(
-            weaviate_service.get_ordered_children, reranked_children,
-            notebook_id=notebook_id, limit=parent_limit,
+        return await asyncio.to_thread(
+            self.get_ordered_children, reranked_children,
+            notebook_id=notebook_id, limit=parent_limit, source_ids=source_ids,
         )
-
-        return children
 
     def retrieve_chunks(
         self,
@@ -211,9 +209,16 @@ class WeaviateService:
         notebook_id: str,
         limit: int = 25,
         seen_parent_ids: list[str] | None = None,
+        *,
+        source_ids: list[str] | None = None,
     ) -> list[ChildChunk]:
+        if source_ids == []:
+            return []
+
         child_collection = self.client.collections.get("ChildChunks")
         filters = Filter.by_property("notebook_id").equal(notebook_id)
+        if source_ids is not None:
+            filters &= Filter.by_property("document_id").contains_any(source_ids)
         for parent_id in seen_parent_ids or []:
             filters &= Filter.by_property("parent_id").not_equal(parent_id)
         try:
@@ -300,6 +305,7 @@ class WeaviateService:
         notebook_id: str,
         parent_ids: list[str] | None = None,
         limit: int | None = 3,
+        source_ids: list[str] | None = None,
     ) -> list[ChildChunk]:
         if (children is None) == (parent_ids is None):
             raise ValueError("Pass either children or parent_ids.")
@@ -308,19 +314,22 @@ class WeaviateService:
         parent_ids = list(dict.fromkeys(parent_ids or []))
         if limit is not None:
             parent_ids = parent_ids[:max(0, limit)]
-        if not parent_ids:
+        if not parent_ids or source_ids == []:
             return []
+        filters = Filter.by_property("notebook_id").equal(notebook_id)
+        if source_ids is not None:
+            filters &= Filter.by_property("document_id").contains_any(source_ids)
         collection = self.client.collections.get("ChildChunks")
         result: list[ChildChunk] = []
         try:
             for parent_id in parent_ids:
+                parent_filter = filters & Filter.by_property("parent_id").equal(parent_id)
                 offset = 0
                 page_size = 100
                 group: list[ChildChunk] = []
                 while True:
                     response = collection.query.fetch_objects(
-                        filters=(Filter.by_property("parent_id").equal(parent_id)
-                                 & Filter.by_property("notebook_id").equal(notebook_id)),
+                        filters=parent_filter,
                         sort=Sort.by_property("order", ascending=True),
                         limit=page_size,
                         offset=offset,
@@ -332,6 +341,8 @@ class WeaviateService:
                     if len(response.objects) < page_size:
                         break
                     offset += page_size
+                if not group and source_ids is not None:
+                    continue
                 if not group or any(child.order is None for child in group):
                     raise RetrievalError("Child order is missing; reindex the source before searching it.")
                 result.extend(group)

@@ -72,7 +72,7 @@ def store_website(page: dict, notebook_id: str) -> dict:
                         {"url": page.get("url"), "title": page.get("title")})
 
 
-def store_youtube(url: str, notebook_id: str) -> dict:
+def store_youtube(url: str, notebook_id: str, *, transcript: bool = False) -> dict:
     url = url.strip()
     parsed = urlsplit(url)
     youtube_hosts = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
@@ -85,6 +85,7 @@ def store_youtube(url: str, notebook_id: str) -> dict:
         "notebook_id": notebook_id,
         "source_type": SourceType.YOUTUBE.value,
         "url": url,
+        "transcript": transcript,
         "stored_at": datetime.now(timezone.utc).isoformat(),
         "status": "stored",
     }

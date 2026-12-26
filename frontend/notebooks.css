@@ -21,7 +21,7 @@ body.notebook-library { overflow: auto; }
 .library-search { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
 .library-search svg { width: 15px; height: 15px; color: var(--muted); flex-shrink: 0; }
 .library-search input { width: 160px; min-width: 0; background: transparent; border: 0; color: var(--text); font-size: 11px; }
-.library-controls select { max-width: 155px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); padding: 9px; font-size: 11px; }
+.library-controls select { max-width: 155px; border: 1px solid var(--line); border-radius: 9px; background-color: var(--surface); color: var(--muted); padding: 9px var(--select-arrow-padding, 9px) 9px 9px; font-size: 11px; }
 .library-refresh, .notebook-rename, .notebook-delete { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: transparent; cursor: pointer; transition: color 180ms, background 180ms; }
 .library-refresh:hover, .notebook-rename:hover { color: var(--text); background: var(--accent-soft); }
 .library-refresh svg, .notebook-rename svg, .notebook-delete svg { width: 16px; height: 16px; }

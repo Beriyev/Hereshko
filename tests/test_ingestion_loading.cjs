@@ -8,7 +8,7 @@ const handlers = source.slice(source.indexOf('document.getElementById("addYoutub
 
 function setup() {
   const nodes = {};
-  for (const id of ["addYoutube", "youtubeInput", "youtubeBox", "websiteInput", "websiteBox",
+  for (const id of ["addYoutube", "youtubeInput", "youtubeBox", "youtubeTranscript", "youtubeNoTranscript", "websiteInput", "websiteBox",
                     "scrapeWebsite", "crawlWebsite", "sourceList", "youtubeExtractionStatus"]) {
     const classes = new Set();
     nodes[id] = {
@@ -21,6 +21,7 @@ function setup() {
     };
   }
   nodes.youtubeInput.value = "https://www.youtube.com/watch?v=example";
+  nodes.youtubeTranscript.checked = true;
   let resolve, reject, reloads = 0;
   const requests = [];
   const extractions = [];
@@ -46,6 +47,7 @@ function setup() {
       const button = nodes[youtube ? "addYoutube" : kind === "scrape" ? "scrapeWebsite" : "crawlWebsite"];
       const box = nodes[youtube ? "youtubeBox" : "websiteBox"];
       const input = nodes[youtube ? "youtubeInput" : "websiteInput"];
+      if (youtube && fail) nodes.youtubeTranscript.checked = false;
       const run = () => youtube ? button.click({ currentTarget: button })
         : context.ingestWebsite(kind === "scrape" ? "/ingest/scrape" : "/ingest/website", button);
       const task = run();
@@ -62,6 +64,9 @@ function setup() {
         assert.equal(options.method, "POST");
         assert.equal(options.body.get("url"), input.value);
         assert.equal(options.body.get("notebook_id"), "test");
+        assert.equal(options.body.get("transcript"), String(!fail));
+        assert.equal(nodes.youtubeTranscript.disabled, true);
+        assert.equal(nodes.youtubeNoTranscript.disabled, true);
         assert.equal(nodes.youtubeExtractionStatus.hidden, false);
       }
       if (fail) fixture.reject(new Error("Test failure"));
@@ -73,6 +78,8 @@ function setup() {
       assert.equal(button.disabled, false);
       assert.equal(input.disabled, false);
       if (youtube) {
+        assert.equal(nodes.youtubeTranscript.disabled, false);
+        assert.equal(nodes.youtubeNoTranscript.disabled, false);
         assert.equal(nodes.youtubeExtractionStatus.hidden, true);
         assert.equal(fixture.extractions.length, fail ? 0 : 1);
         assert.equal(fixture.reloads(), fail ? 0 : 1);

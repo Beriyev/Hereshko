@@ -1,12 +1,15 @@
 import asyncio
-import re
 import shutil
-from ast import literal_eval
+from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.exceptions import ChatError, IngestionError
+from app.api.routes_chat import delete_saved_chat
 from app.core.notebook import (
+    ChatSessionListResponse,
+    ChatSessionCreateRequest,
+    ChatSessionResponse,
     NotebookTitleUpdate,
     NotebookResponse,
     SourceListResponse,
@@ -15,8 +18,9 @@ from app.core.notebook import (
     NotebookCreateRequest
 )
 from app.services.rag.llm import generate_preview_summary
-from app.storage.database import delete_all_sources, delete_notebook, delete_source, get_notebook, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
-from app.storage.persistence import document_directory, load_chapter_summaries, load_document
+from app.storage.database import delete_all_sources, delete_notebook, delete_source, get_notebook, list_chat_sessions, list_sources, update_notebook_title, notebook_summaries, save_notebook, get_notebooks, get_notebook_overview, save_notebook_overview
+from app.storage.database import create_chat_session, get_chat_session, get_session_messages, get_session_source_ids
+from app.storage.persistence import document_directory, load_document, load_summaries
 from app.storage import prepared_sources
 from app.storage.prepared_sources import list_prepared_source_ids
 from app.clients.weaviate_client import get_weaviate_service
@@ -30,6 +34,7 @@ router = APIRouter(
     prefix="/notebooks",
     tags=["notebooks"]
 )
+source_changes_lock = Lock()
 
 @router.get("/{notebook_id}",response_model=NotebookResponse)
 def get_notebook_details(notebook_id: str) -> NotebookResponse:
@@ -75,6 +80,48 @@ def rename_notebook(notebook_id: str, payload: NotebookTitleUpdate) -> NotebookR
         source_count=updated["source_count"],
     )
 
+@router.get("/{notebook_id}/sessions", response_model=ChatSessionListResponse)
+def get_notebook_sessions(notebook_id: str) -> dict:
+    if get_notebook(notebook_id) is None:
+        raise HTTPException(status_code=404, detail="Notebook not found.")
+
+    return {"sessions": list_chat_sessions(notebook_id)}
+
+
+@router.post("/{notebook_id}/sessions", response_model=ChatSessionResponse, status_code=201)
+def new_notebook_session(notebook_id: str, request: ChatSessionCreateRequest) -> dict:
+    name = request.name.strip()
+    if not 1 <= len(name) <= 120:
+        raise HTTPException(400, "Enter a session name between 1 and 120 characters.")
+
+    with source_changes_lock:
+        if get_notebook(notebook_id) is None:
+            raise HTTPException(404, "Notebook not found.")
+        source_ids = {source["document_id"] for source in list_sources(notebook_id)}
+        if not source_ids.issuperset(request.source_ids):
+            raise HTTPException(400, "Choose sources that belong to this notebook.")
+        session_id = create_chat_session(notebook_id, name, request.source_ids)
+    return {"notebook_id": notebook_id, "session_id": session_id, "name": name}
+
+
+@router.get("/{notebook_id}/sessions/{session_id}")
+def get_notebook_session(notebook_id: str, session_id: str) -> dict:
+    session = get_chat_session(notebook_id, session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found.")
+    return {
+        **session,
+        "source_ids": get_session_source_ids(notebook_id, session_id),
+        "messages": get_session_messages(notebook_id, session_id),
+    }
+
+
+@router.delete("/{notebook_id}/sessions/{session_id}")
+def remove_notebook_session(notebook_id: str, session_id: str) -> dict[str, str]:
+    delete_saved_chat(notebook_id, session_id)
+    return {"status": "deleted", "session_id": session_id}
+
+
 @router.get("/{notebook_id}/sources",response_model=SourceListResponse)
 def get_notebook_sources(notebook_id: str) -> SourceListResponse:
     notebook = get_notebook(notebook_id=notebook_id)
@@ -113,27 +160,9 @@ def get_source_chapter_summaries(notebook_id: str, document_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Source not found.")
 
     try:
-        text = load_chapter_summaries(document_id)
+        return {"sections": load_summaries(document_id)}
     except FileNotFoundError:
         return {"sections": []}
-
-    headers = list(re.finditer(
-        r"^Headings: (\[.*\])\nBlock IDs: \[.*\]\nLocations: (\[.*\])\nSummary: ",
-        text, re.MULTILINE,
-    ))
-    sections = []
-    for index, header in enumerate(headers):
-        end = headers[index+1].start() if index+1 < len(headers) else len(text)
-        headings = literal_eval(header[1])
-        locations = literal_eval(header[2])
-        sections.append({
-            "title": headings[0] if headings else f"Section {index+1}",
-            "pages": sorted({location["page_number"] for location in locations if "page_number" in location}),
-            "slides": sorted({location["slide_number"] for location in locations if "slide_number" in location}),
-            "summary": text[header.end():end].strip(),
-        })
-
-    return {"sections": sections}
 
 
 @router.delete("/{notebook_id}")
@@ -189,15 +218,15 @@ def remove_notebook_source(
     if source is None:
         raise HTTPException(status_code=404, detail="Source not found.")
 
-    try:
-        weaviate_service.delete_document_chunks(document_id=document_id)
-    except IngestionError as error:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Source removal failed in Weaviate: {error}",
-        ) from error
-
-    delete_source(document_id=document_id, notebook_id=notebook_id)
+    with source_changes_lock:
+        try:
+            weaviate_service.delete_document_chunks(document_id=document_id)
+        except IngestionError as error:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Source removal failed in Weaviate: {error}",
+            ) from error
+        delete_source(document_id=document_id, notebook_id=notebook_id)
 
     return {"status": "deleted", "document_id": document_id}
 
@@ -211,15 +240,15 @@ def remove_all_notebook_sources(
     if notebook is None:
         raise HTTPException(status_code=404, detail="Notebook not found.")
 
-    try:
-        weaviate_service.delete_notebook_chunks(notebook_id=notebook_id)
-    except IngestionError as error:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Source removal failed in Weaviate: {error}",
-        ) from error
-
-    deleted_count = delete_all_sources(notebook_id=notebook_id)
+    with source_changes_lock:
+        try:
+            weaviate_service.delete_notebook_chunks(notebook_id=notebook_id)
+        except IngestionError as error:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Source removal failed in Weaviate: {error}",
+            ) from error
+        deleted_count = delete_all_sources(notebook_id=notebook_id)
     return {"status": "deleted", "deleted_count": deleted_count}
 
 

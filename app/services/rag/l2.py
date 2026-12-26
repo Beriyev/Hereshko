@@ -51,11 +51,17 @@ Summary Block:
 {summary_block}
 """.strip()
 
-def load_notebook_summaries(notebook_id: str) -> str:
+def load_notebook_summaries(notebook_id: str, source_ids: list[str] | None = None) -> str:
+    if source_ids == []:
+        return ""
+
     sources = list_sources(notebook_id=notebook_id)
+    allowed_ids = set(source_ids) if source_ids is not None else None
     summaries = []
 
     for source in sources:
+        if allowed_ids is not None and source["document_id"] not in allowed_ids:
+            continue
         try:
             sections = load_summaries(document_id=source["document_id"])
         except FileNotFoundError:
@@ -66,8 +72,8 @@ def load_notebook_summaries(notebook_id: str) -> str:
     return "\n\n".join(summaries)
 
 
-async def decompose(session_id: str | None, request: ChatRequest) -> QueryList:
-    summary_block = await asyncio.to_thread(load_notebook_summaries, request.notebook_id)
+async def decompose(session_id: str | None, request: ChatRequest, *, source_ids: list[str] | None = None) -> QueryList:
+    summary_block = await asyncio.to_thread(load_notebook_summaries, request.notebook_id, source_ids)
 
     resolved_query = request.query
 
@@ -111,13 +117,16 @@ async def decompose(session_id: str | None, request: ChatRequest) -> QueryList:
     return result if result.queries else QueryList(queries=[resolved_query])
 
 
-async def l2(session_id: str | None, request: ChatRequest, weaviate_service: WeaviateService) -> AsyncGenerator[dict[str,Any],None]:
+async def l2(
+    session_id: str | None, request: ChatRequest, weaviate_service: WeaviateService, *,
+    source_ids: list[str] | None = None,
+) -> AsyncGenerator[dict[str, Any], None]:
     yield {"type": "planning"}
     resolved_query = request.query
     if session_id:
         resolved_query = await resolve(notebook_id=request.notebook_id, session_id=session_id, message=request.query)
     resolved_request = request.model_copy(update={"query": resolved_query})
-    decomposed_queries = await decompose(session_id=session_id,request=resolved_request)
+    decomposed_queries = await decompose(session_id=session_id, request=resolved_request, source_ids=source_ids)
     yield {"type": "planned", "questions" : decomposed_queries.queries}
 
     answer_chunks = []
@@ -129,7 +138,7 @@ async def l2(session_id: str | None, request: ChatRequest, weaviate_service: Wea
             try:
                 embedding = await embed_query(query)
                 return await weaviate_service.retrieve_l1_chunks(
-                    query=query, notebook_id=request.notebook_id, embedding=embedding,
+                    query=query, notebook_id=request.notebook_id, embedding=embedding, source_ids=source_ids,
                 )
             except RetrievalError as error:
                 if str(error) != "No chunks being passed to the reranker.":

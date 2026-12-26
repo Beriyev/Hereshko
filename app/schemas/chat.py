@@ -7,6 +7,7 @@ class ChatRequest(BaseModel):
     notebook_id: str
     query: str
     session_id: str | None = None
+    disabled_source_ids: list[str] = Field(default_factory=list)
     mode: Literal["l0", "l1", "l2", "l3"] = "l1"
     web: bool = False
     thinking: Literal["off","low","medium","high"] | None = "off"

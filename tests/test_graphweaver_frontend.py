@@ -6,7 +6,7 @@ Run: .venv/Scripts/python.exe -m tests.test_graphweaver_frontend
 import asyncio
 import tempfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from playwright.async_api import async_playwright, expect
 
@@ -41,6 +41,7 @@ async def main():
     finish_extraction = asyncio.Event()
     state = {"fail": False, "empty": False}
     generated_guides = []
+    saved_maps = {}
     screenshots = Path(tempfile.mkdtemp(prefix="graphweaver-preview-"))
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch()
@@ -77,8 +78,26 @@ async def main():
                 query = requests[-1].get("query")
                 nodes = [{**NODES[0], "title": query}, *NODES[1:]] if query else NODES
                 payload = {"nodes": nodes}
+            elif url.path.endswith("/save_map"):
+                source_id = url.path.split("/")[-2]
+                data = route.request.post_data_json
+                maps = saved_maps.setdefault(source_id, {})
+                title = data["title"]
+                if title in maps:
+                    await route.fulfill(status=409, json={"detail": "A map already has this title. Enter a unique title."})
+                    return
+                payload = {"name": title, "query": data["query"], "nodes": data["nodes"]}
+                maps[title] = payload
+            elif "/maps" in url.path:
+                source_id, _, *name = url.path.split("/sources/")[-1].split("/")
+                maps = saved_maps.get(source_id, {})
+                payload = maps[unquote(name[0])] if name else {"maps": list(maps)}
             elif url.path.endswith("/sources"):
                 payload = {"sources": sources}
+            elif url.path.endswith("/sessions/review"):
+                payload = {"name": "Review", "source_ids": [source["document_id"] for source in sources], "messages": []}
+            elif url.path.endswith("/sessions"):
+                payload = {"sessions": [{"name": "Review", "session_id": "review"}]}
             elif url.path.endswith("/summaries"):
                 source_id = url.path.split("/")[-2]
                 if route.request.method == "POST":
@@ -103,11 +122,19 @@ async def main():
                 payload = {}
             elif url.path.endswith("/summary"):
                 payload = {"title": "The water cycle", "summary": "A notebook about water.", "source_count": len(sources), "updated_at": "2026-10-12T00:00:00Z"}
+            elif url.path == "/notebooks":
+                payload = {"notebooks": []}
             else:
                 payload = {"notebook_id": "nb-test", "title": "Water studies", "source_count": len(sources)}
             await route.fulfill(json=payload)
 
         await page.route("**/*", respond)
+
+        async def save_map(title):
+            await page.locator("#mindMapSaveTitle").fill(title)
+            await page.locator("#saveMindMap").click()
+            await expect(page.locator("#savedMindMap")).to_have_value(title)
+
         await page.goto("http://graphweaver.test/index.html?notebook_id=nb-test")
         await expect(page.locator("#mindMapSource option")).to_have_count(2)
         ocr = page.get_by_role("radiogroup", name="OCR")
@@ -120,6 +147,11 @@ async def main():
         await expect(page.get_by_text("Extracting and indexing", exact=True)).to_be_visible()
         finish_extraction.set()
         await expect(page.get_by_text("1 of 1 sources indexed")).to_be_visible()
+        await page.get_by_role("button", name="Deep Summary", exact=True).click()
+        await expect(page.locator("#chapterSummaryHeading")).to_have_text("Evaporation")
+        await expect(page.locator("#generateChapterSummaries")).to_be_hidden()
+        await page.keyboard.press("Escape")
+        await page.get_by_role("link", name="Review").click()
         await page.get_by_role("button", name="Deep Summary", exact=True).click()
         await expect(page.locator("#chapterSummaryHeading")).to_have_text("Evaporation")
         await expect(page.locator("#chapterSummaryLocations")).to_have_text("Tokens 0–20")
@@ -146,6 +178,10 @@ async def main():
         await page.keyboard.press("Escape")
         await expect(page.locator("#chapterSummariesModal")).to_be_hidden()
         await page.locator("#graphweaverButton").click()
+        for dropdown in await page.locator("select").all():
+            assert "14px" in await dropdown.evaluate("element => getComputedStyle(element).backgroundPositionX")
+            await expect(dropdown).to_have_css("background-position-y", "50%")
+            await expect(dropdown).to_have_css("background-repeat", "no-repeat")
         await expect(page.locator(".map-empty-state strong")).to_have_text("Break your sources down.")
         await expect(page.locator(".map-state-icon")).to_have_count(0)
         await page.locator("#generateMap").click()
@@ -162,6 +198,17 @@ async def main():
         await expect(page.locator(".map-empty-state.loading strong, .map-empty-state.loading p, .map-empty-state.loading .map-state-icon")).to_have_count(0)
         await expect(page.locator("#map .map-node")).to_have_count(len(NODES))
         await expect(page.locator("#generateMap")).to_be_enabled()
+        await expect(page.locator("#savedMindMap")).to_have_value("")
+        save = page.get_by_role("button", name="Save", exact=True)
+        button_box = await save.bounding_box()
+        title_box = await page.get_by_label("Map title").bounding_box()
+        assert button_box["width"] >= 76
+        assert abs(button_box["height"] - title_box["height"]) < 1
+        assert abs(button_box["y"] - title_box["y"]) < 1
+        await save_map("Water cycle overview")
+        await page.locator("#saveMindMap").click()
+        await expect(page.locator("#mindMapSaveStatus")).to_contain_text("Enter a unique title.")
+        await expect(page.locator("#map .map-node")).to_have_count(len(NODES))
         assert requests == [{"document_id": "doc-1"}]
         root = await page.locator(".map-root-card").bounding_box()
         branch = await page.get_by_role("button", name="Entering the atmosphere", exact=True).bounding_box()
@@ -266,8 +313,11 @@ async def main():
         await page.locator("#generateMap").click()
         await expect(page.locator("#map .map-node")).to_have_count(len(NODES))
         assert requests[-1] == {"document_id": "doc-2"}
+        await save_map("Field guide")
         await page.locator("#mindMapSource").select_option("doc-1")
-        assert len(requests) == 4, "Cached maps must not make another request"
+        await page.locator("#savedMindMap").select_option("Water cycle overview")
+        await expect(page.locator("#map .map-node")).to_have_count(len(NODES))
+        assert len(requests) == 4, "Opening a saved map must not generate it again"
         await page.keyboard.press("Escape")
         await expect(page.locator("#mindMapModal")).to_have_attribute("aria-hidden", "true")
         await expect(page.locator("#graphweaverButton")).to_be_focused()
@@ -294,31 +344,41 @@ async def main():
         root_label = page.locator(".map-root-card .map-node-label")
         await expect(query).to_be_in_viewport()
         await query.fill("  How does evaporation work?  ")
-        await expect(root_label).to_have_count(0)
         await query.press("Enter")
         await expect(root_label).to_have_text("How does evaporation work?")
         assert requests[-1] == {"document_id": "doc-1", "query": "How does evaporation work?"}
+        await save_map("Evaporation notes")
         await page.set_viewport_size({"width": 1440, "height": 1000})
         await query.fill("How does precipitation form?")
         await page.locator("#regenerateMap").click()
         await expect(root_label).to_have_text("How does precipitation form?")
         assert requests[-1] == {"document_id": "doc-1", "query": "How does precipitation form?"}
-        await query.fill("How does evaporation work?")
+        await save_map("Precipitation notes")
+        await page.locator("#savedMindMap").select_option("Evaporation notes")
         await expect(root_label).to_have_text("How does evaporation work?")
         await page.locator("#mindMapSource").select_option("doc-2")
         await expect(root_label).to_have_count(0)
+        await expect(page.locator("#savedMindMap option")).to_have_count(2)
         await page.locator("#mindMapSource").select_option("doc-1")
+        await page.locator("#savedMindMap").select_option("Evaporation notes")
         await expect(root_label).to_have_text("How does evaporation work?")
-        await query.fill("  ")
+        await page.reload()
+        await expect(page.locator("#mindMapSource option")).to_have_count(2)
+        await page.locator("#graphweaverButton").click()
+        await page.locator("#savedMindMap").select_option("Water cycle overview")
         await expect(root_label).to_have_text("The Water Cycle")
-        assert len(requests) == 6, "Switching between cached maps must not make another request"
+        assert len(requests) == 6, "Opening saved maps after refresh must not generate them again"
         state["empty"] = True
         await page.reload()
         await page.locator("#graphweaverButton").click()
         await expect(page.locator(".map-empty-state strong")).to_have_text("Your map starts with a source")
         await expect(page.locator("#generateMap")).to_be_disabled()
+        await page.goto("http://graphweaver.test/notebooks.html")
+        sorting = page.get_by_role("combobox", name="Sort notebooks")
+        assert "14px" in await sorting.evaluate("element => getComputedStyle(element).backgroundPositionX")
+        await expect(sorting).to_have_css("background-position-y", "50%")
         assert not errors, errors
-        print("GraphWeaver browser checks passed: generation, top-down layout, branches, selection, animated zoom, wheel scroll/zoom, background/node drag, retries, cache, close, mobile, reduced motion, empty notebook")
+        print("GraphWeaver browser checks passed, including saved map selection and reload")
         print("Screenshots: " + str(screenshots))
         await browser.close()
 

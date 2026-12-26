@@ -20,6 +20,24 @@ class NotebookListResponse(BaseModel):
     notebooks: list[NotebookResponse]
 
 
+class ChatSessionResponse(BaseModel):
+    notebook_id: str
+    session_id: str
+    name: str
+
+
+class ChatSessionListResponse(BaseModel):
+    sessions: list[ChatSessionResponse]
+
+class ChatSessionCreateRequest(BaseModel):
+    name: str
+    source_ids: list[str]
+
+class ChatSessionCreateRequest(BaseModel):
+    name: str
+    source_ids: list[str]
+
+
 class NotebookCreateRequest(BaseModel):
     title: str
 

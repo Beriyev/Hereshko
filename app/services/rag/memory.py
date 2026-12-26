@@ -4,8 +4,6 @@ from openai import AsyncOpenAI
 from app.storage.database import (
     get_window,
     get_chat_summaries,
-    save_exchange,
-    delete_chat_session,
     save_window_summary,
     save_combined_summary,
 )
@@ -22,12 +20,7 @@ async def compress_window(notebook_id: str, session_id: str) -> str:
     if not window_pairs:
         raise ValueError("There are no window pairs to summarize.")
 
-    pair_string_parts = []
-
-    for pair in window_pairs:
-        pair_string_parts.append(pair["question"]+"\n"+pair["answer"])
-
-    pair_string = "\n\n".join(pair_string_parts)
+    pair_string = "\n\n".join(f"{pair['question']}\n{pair['answer']}" for pair in window_pairs)
 
     completion = await client.chat.completions.create(
         model=settings.openrouter_summarizer_model,

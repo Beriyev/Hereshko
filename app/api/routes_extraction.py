@@ -37,8 +37,9 @@ async def extract_source(
 
     try:
         if source_type == SourceType.YOUTUBE:
+            extract_video = mode_b.extract_video_transcript if metadata.get("transcript") else mode_b.extract_video
             document = await asyncio.to_thread(
-                mode_b.extract_video,
+                extract_video,
                 metadata["url"],
                 metadata["notebook_id"],
                 source_id=source_id.hex,

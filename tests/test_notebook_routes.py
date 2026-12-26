@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.api import routes_chat
 from app.api.routes_notebooks import router
 from app.clients.weaviate_client import get_weaviate_service
 from app.core.exceptions import IngestionError
@@ -131,6 +132,89 @@ class NotebookRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["title"], "Renamed")
         self.assertEqual(response.json()["source_count"], 0)
+
+    def test_list_sessions_returns_only_sessions_in_the_notebook(self):
+        notebook_id = self.create("Biology")["notebook_id"]
+        other_id = self.create("Physics")["notebook_id"]
+        review = database.create_chat_session(notebook_id, "Review", [])
+        chapter = database.create_chat_session(notebook_id, "chapter one", [])
+        database.create_chat_session(other_id, "Other session", [])
+
+        response = self.client.get(f"/notebooks/{notebook_id}/sessions")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"sessions": [
+            {"notebook_id": notebook_id, "session_id": chapter, "name": "chapter one"},
+            {"notebook_id": notebook_id, "session_id": review, "name": "Review"},
+        ]})
+
+    def test_list_sessions_distinguishes_empty_and_missing_notebooks(self):
+        notebook_id = self.create("Empty")["notebook_id"]
+        empty = self.client.get(f"/notebooks/{notebook_id}/sessions")
+        missing = self.client.get("/notebooks/missing/sessions")
+        self.assertEqual(empty.status_code, 200)
+        self.assertEqual(empty.json(), {"sessions": []})
+        self.assertEqual(missing.status_code, 404)
+
+    def test_create_open_and_record_session(self):
+        notebook_id = self.create()["notebook_id"]
+        other_id = self.create()["notebook_id"]
+        self.add_source(notebook_id, "source-a")
+        self.add_source(other_id, "source-b")
+        sessions = f"/notebooks/{notebook_id}/sessions"
+        invalid = self.client.post(sessions, json={"name": "Review", "source_ids": ["source-b"]})
+        self.assertEqual(invalid.status_code, 400)
+        created = self.client.post(sessions, json={"name": " Review ", "source_ids": ["source-a"]})
+        self.assertEqual(created.status_code, 201, created.text)
+        session_id = created.json()["session_id"]
+        path = f"{sessions}/{session_id}"
+        self.assertEqual(self.client.get(path).json()["source_ids"], ["source-a"])
+        self.assertEqual(self.client.get(f"/notebooks/{other_id}/sessions/{session_id}").status_code, 404)
+
+        self.client.app.include_router(routes_chat.router)
+
+        async def answer(request):
+            yield {"type": "done", "response": {"answer": "Reply", "sources": [{"marker": 1}], "images": {}}}
+
+        with patch.object(routes_chat, "l0", answer):
+            response = self.client.post("/chat/l0", json={
+                "notebook_id": notebook_id, "session_id": session_id, "query": "Original prompt",
+            })
+        self.assertEqual(json.loads(response.text)["type"], "done")
+        detail = self.client.get(path).json()
+        self.assertEqual(detail["name"], "Review")
+        self.assertEqual([(row["position"], row["content"]) for row in detail["messages"]],
+                         [(1, "Original prompt"), (2, "Reply")])
+        self.assertEqual(detail["messages"][1]["metadata"]["sources"], [{"marker": 1}])
+
+        second = database.create_chat_session(notebook_id, "Other review", ["source-a"])
+        other_session = database.create_chat_session(other_id, "Other notebook", ["source-b"])
+        self.assertEqual(self.client.delete(f"/notebooks/{notebook_id}/sources/source-a").status_code, 200)
+        self.weaviate.delete_document_chunks.assert_called_once_with(document_id="source-a")
+        self.assertEqual(self.client.get(path).json()["source_ids"], [])
+        self.assertEqual(self.client.get(path).json()["messages"], detail["messages"])
+        self.assertEqual(database.get_session_source_ids(notebook_id, second), [])
+        self.assertEqual(database.get_session_source_ids(other_id, other_session), ["source-b"])
+
+        database.save_exchange(notebook_id, session_id, "Original prompt", "Reply")
+        self.assertEqual(self.client.delete(f"/notebooks/{other_id}/sessions/{session_id}").status_code, 404)
+        self.assertEqual(self.client.delete(path).status_code, 200)
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertEqual(database.get_window(notebook_id, session_id), [])
+        self.assertEqual(database.get_session_messages(notebook_id, session_id), [])
+        self.assertEqual([row["session_id"] for row in self.client.get(sessions).json()["sessions"]], [second])
+
+    def test_delete_all_sources_detaches_them_from_every_session(self):
+        notebook_id = self.create()["notebook_id"]
+        self.add_source(notebook_id, "source-a")
+        self.add_source(notebook_id, "source-b")
+        first = database.create_chat_session(notebook_id, "First", ["source-a", "source-b"])
+        second = database.create_chat_session(notebook_id, "Second", ["source-b"])
+
+        response = self.client.delete(f"/notebooks/{notebook_id}/sources")
+        self.assertEqual(response.json(), {"status": "deleted", "deleted_count": 2})
+        self.assertEqual(database.get_session_source_ids(notebook_id, first), [])
+        self.assertEqual(database.get_session_source_ids(notebook_id, second), [])
 
     def test_delete_removes_notebook_and_its_sources_and_chat(self):
         notebook_id = self.create()["notebook_id"]

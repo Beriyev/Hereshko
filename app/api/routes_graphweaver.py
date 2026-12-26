@@ -6,30 +6,49 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError
 from pydantic import ValidationError
 
 from app.core.exceptions import HereshkoError
-from app.schemas.graphweaver import MindMap, MindMapRequest
+from app.schemas.graphweaver import MindMap, MindMapRequest, SavedMindMap, SaveMindMapRequest
 from app.services.graphweaver.generator import MindMapSummariesRequired, generate_mindmap
 from app.storage.database import get_notebook, list_sources
+from app.storage.persistence import list_mindmaps, load_mindmap, persist_mindmap
 
 router = APIRouter()
 
-@router.post("/notebooks/{notebook_id}/mindmap",response_model=MindMap)
+def require_source(notebook_id: str, document_id: str) -> None:
+    if get_notebook(notebook_id=notebook_id) is None:
+        raise HTTPException(404, "Notebook not found.")
+    if not any(source["document_id"] == document_id for source in list_sources(notebook_id)):
+        raise HTTPException(404, "Document not found in the notebook.")
+
+
+@router.get("/notebooks/{notebook_id}/sources/{document_id}/maps")
+def get_mindmaps(notebook_id: str, document_id: str) -> dict[str, list[str]]:
+    require_source(notebook_id, document_id)
+    return {"maps": list_mindmaps(document_id)}
+
+
+@router.get("/notebooks/{notebook_id}/sources/{document_id}/maps/{name}", response_model=SavedMindMap)
+def get_mindmap(notebook_id: str, document_id: str, name: str) -> SavedMindMap:
+    require_source(notebook_id, document_id)
+    try:
+        return load_mindmap(document_id, name)
+    except (FileNotFoundError, ValueError) as error:
+        raise HTTPException(404, "Saved map not found.") from error
+
+
+@router.post("/notebooks/{notebook_id}/sources/{document_id}/save_map", response_model=SavedMindMap, status_code=201)
+def save_map(notebook_id: str, document_id: str, request: SaveMindMapRequest) -> SavedMindMap:
+    require_source(notebook_id, document_id)
+    try:
+        return persist_mindmap(document_id, request)
+    except FileExistsError as error:
+        raise HTTPException(409, "A map already has this title. Enter a unique title.") from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.post("/notebooks/{notebook_id}/mindmap", response_model=MindMap)
 async def create_mindmap(notebook_id: str, request: MindMapRequest) -> dict:
-    notebook = get_notebook(notebook_id=notebook_id)
-
-    if not notebook:
-        raise HTTPException(404,"Notebook not found.")
-    
-    sources = list_sources(notebook_id=notebook_id)
-
-    found = False
-
-    for source in sources:
-        if source.get("document_id") == request.document_id:
-            found = True
-            break
-
-    if found == False:
-        raise HTTPException(404,"Document not found in the notebook.")
+    require_source(notebook_id, request.document_id)
 
     try:
         return await asyncio.to_thread(

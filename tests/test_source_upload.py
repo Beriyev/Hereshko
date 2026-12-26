@@ -57,6 +57,36 @@ class SourceUploadTests(unittest.TestCase):
                 video_part = create.call_args.kwargs["messages"][1]["content"][1]
                 self.assertEqual(video_part["video_url"]["url"], record["url"])
 
+                response = client.post("/sources/prepared/youtube", data={
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "notebook_id": "nb-1", "transcript": "true",
+                })
+                transcript_record = response.json()
+                self.assertEqual(response.status_code, 201, response.text)
+                self.assertTrue(transcript_record["transcript"])
+                transcript_id = transcript_record["source_id"]
+                track = SimpleNamespace(fetch=lambda: [
+                    SimpleNamespace(text="Second caption", start=65.0, duration=2.5),
+                    SimpleNamespace(text="First caption", start=0.0, duration=4.0),
+                ])
+                with patch.object(routes_extraction.mode_b.YouTubeTranscriptApi, "list", return_value=[track]) as tracks:
+                    response = client.post(f"/sources/prepared/{transcript_id}/extract")
+                self.assertEqual(response.status_code, 200, response.text)
+                tracks.assert_called_once_with("dQw4w9WgXcQ")
+                document = persistence.load_document(transcript_id)
+                self.assertEqual(document.content, "First caption\n\nSecond caption")
+                self.assertEqual(document.blocks[1].locations[0].timestamp_seconds, 65.0)
+                self.assertEqual(document.video_segments[1].end_seconds, 67.5)
+                self.assertEqual(document.source_type.value, "youtube")
+                index.assert_awaited_with(document, None)
+                save.assert_called_with(document)
+                create.assert_called_once()
+
+                with patch.object(routes_extraction.mode_b.YouTubeTranscriptApi, "list", return_value=[]):
+                    response = client.post(f"/sources/prepared/{transcript_id}/extract")
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Turn off Transcript", response.json()["detail"])
+                create.assert_called_once()
+
     def test_youtube_rejects_invalid_links(self):
         with tempfile.TemporaryDirectory() as temp_dir, \
              patch.object(prepared_sources, "PREPARED_SOURCES_DIR", Path(temp_dir)), \
