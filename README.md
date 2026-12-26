@@ -186,6 +186,35 @@ Override these defaults in `.env` and restart the backend. The reranker is set i
 
 If you are upgrading from the previous local embedding model, remove and re-add previously indexed sources to rebuild their vectors with the current model. Reindex sources when changing the embedding model or vector dimensions.
 
+## Benchmark results
+
+The combined benchmark uses the indexed copy of Aurélien Géron’s *Hands-On Machine Learning*, second edition, and covers **70 cases** across the baseline and held-out extension. Runs used DeepSeek 1214 for chat and planning, with web search and chat history disabled. The local PDF ends after Chapter 14, which leaves one extension retrieval case without its required recurrent-network passages.
+
+### Retrieval
+
+| Cohort | Cases | All required parents in final context | Latency p50 | Latency p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline L1 / L2 | 30 | 9/10 multi-step cases | 1.81 s | 7.77 s |
+| Extension L3 | 10 | 6/10 multi-step cases | 34.17 s | 52.38 s |
+| Combined | 40 | 15/20 multi-step cases | 3.79 s | 46.09 s |
+
+The baseline recorded **100% Hit@5** and **0.944 MRR**. The L3 extension retrieved all required parents for **6/9** cases with evidence in the indexed PDF. It reached the five-hop cap in **8/10** cases and recorded **0 cross-wave refetches across 200 later-wave parent returns**.
+
+### Final answers
+
+| Mode | Cases | Ragas faithfulness | Key-point coverage | Unsupported claims per answer | Mean end-to-end latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| L1 | 10 | 96.6% | 100% | 1.50 | 7.64 s |
+| L2 | 10 | 99.2% | 100% | 0.70 | 14.20 s |
+| L3 | 10 | 92.4% | 100% | 8.50 | 64.30 s |
+| Combined | 30 | 96.1% | 100% | 3.57 | 28.71 s |
+
+DeepSeek 1214 judged the baseline and generated answers for both cohorts. GPT-4.1 Mini graded the extension blind. The pooled grades summarize different question sets and judges.
+
+L3 stopped at the five-hop cap on **8/10** final answers, including all five extension cases. Those five had **1–6 unresolved requirements** each and shared the same cutoff status, so the extension cannot estimate how the cap relates to unsupported claims. A separate manual review found **19/30** baseline L3 conclusions correct as stated.
+
+Recorded provider spend totaled **$0.6765**, with **$0.3406** for application calls and **$0.3359** for grading. The full report and per-question exports are stored locally under `benchmarks/runs/geron-2e-extension/`.
+
 ## Local data
 
 | Location | Contents |

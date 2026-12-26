@@ -23,3 +23,6 @@ wheels/
 data/*.db
 data/persist/
 data/prepared_sources/
+
+# Local benchmark harness and runs
+/benchmarks/
