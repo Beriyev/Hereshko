@@ -25,9 +25,6 @@ The benchmark tested retrieval and final answers on the second edition of Aurél
 
 [Benchmark report and per-question results](benchmarks/runs/l3_deep_20/report.md)
 
-<details>
-<summary>Retrieval and answer results by mode</summary>
-
 #### Retrieval
 
 | Cohort | Cases | All required parents in final context | Latency p50 | Latency p95 |
@@ -51,16 +48,11 @@ GPT-4.1 Mini graded all ten narrow-topic L3 answers blind with Ragas and identif
 
 Recorded spend for the new L3 suite was **$0.3786**, with **$0.1702** for application calls and **$0.2084** for grading, including completed judge calls from earlier attempts. Every recorded provider call includes a cost field. The replacement report and per-question exports are stored locally under `benchmarks/runs/l3_deep_20/`. The earlier broad-synthesis benchmark is archived under `benchmarks/runs/geron-2e-extension/`.
 
-</details>
-
 ### 15-question comparison with NotebookLM
 
 The comparison used Chapters 1–13 of the same book, with five questions each for single-shot lookup (L1), broad synthesis (L2), and deep dives (L3). Claude graded both systems out of 10 on correctness (4), completeness (3), relevance (2), and clarity (1). A lead of 1 point or more counted as a clear win, a 0.5-point lead as a narrow win, and equal scores as a tie.
 
 **Results.** Hereshko scored **144.5/150** against NotebookLM’s **137.0/150**, with **10 wins and 5 ties**. Completeness accounted for **5.5 of the 7.5 points** separating the systems. L2 fan-out produced the largest gap and all three clear wins.
-
-<details>
-<summary>Rubric scores by mode</summary>
 
 | Hereshko mode | Cases | Hereshko | NotebookLM | Clear Hereshko wins | Narrow Hereshko wins | Ties | NotebookLM wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -69,16 +61,11 @@ The comparison used Chapters 1–13 of the same book, with five questions each f
 | L3 · Deep dive | 5 | 47.5 / 50 | 45.5 / 50 | 0 | 4 | 1 | 0 |
 | **Total** | **15** | **144.5 / 150** | **137.0 / 150** | **3** | **7** | **5** | **0** |
 
-</details>
-
 ### 8-question stress test with NotebookLM
 
 The paired cases tested cross-chapter synthesis, mathematical derivations, and reasoning chains where later steps depended on earlier results. Hereshko took **7 wins and 1 split decision**. Its clearest advantage was completing derivations from textbook evidence. The split came on a case that mostly asked for details stated directly in the book.
 
 Across the two NotebookLM suites, Hereshko recorded **17 wins, 6 ties or splits, and 0 losses** in 23 comparisons.
-
-<details>
-<summary>Stress-test results by case</summary>
 
 The eight paired cases exclude 1a (the first run before fan-out), 2, and 9. Cases 2 and 9 were only run on Hereshko.
 
@@ -92,8 +79,6 @@ The eight paired cases exclude 1a (the first run before fan-out), 2, and 9. Case
 | **7** | Lasso, Margin, RF Variance & Adam *(Ch. 4, 5, 7, 11)* | Non-verbatim 4-part | 4/4 — soft-thresholding $\lVert c\rVert \le \alpha$, $M = 2/\lVert w\rVert_2$ & $C \to 0^+$, $\rho\sigma^2 + \frac{1-\rho}{B}\sigma^2$, $(1-1/m)^m \to e^{-1}$, Adam $k$-cancellation. | 0/4 on derivations — quoted textbook formulas, marked all proofs "missing in source." | **Hereshko** | Pure derivation gap: Hereshko computes from anchors; NotebookLM punts. |
 | **8** | L1: Normal Eq. vs. GD *(Ch. 4)* | Single-hop deep dive | Full matrix calculus derivation, caught $m < n + 1$ rank condition, null-space proof, $O(mn/\epsilon)$ per-iter cost. | Listed Eq. 4-3/4-4/4-6 & SVD pseudoinverse; cited Footnote 2 and refused proof. | **Hereshko** | Checked design-matrix dimensions ($X_b$) instead of repeating shorthand. |
 | **10** | L3: Feature Scaling $\to$ Adam *(Ch. 4, 8, 10, 11)* | Dependent 5-hop wave | 5/5 hops — Hessian $\mathbf{H}$ & $\kappa$, $\mathbf{X}^T\mathbf{X} = \mathbf{V}\Sigma^2\mathbf{V}^T$, $\sigma' \le 0.25$ & linearization, finite-$\epsilon$ BN factor, diagonal preconditioner $\mathbf{D}$. | Accurate prose summaries; marked all 5 proofs "missing in source." | **Hereshko** | Graduate-level synthesis linking Hop 1's Hessian straight to Hop 5's Adam. |
-
-</details>
 
 ## Install and run
 
