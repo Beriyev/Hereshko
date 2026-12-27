@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.api import routes_testweaver
 from app.core.summarization import SectionSummary
-from app.services.rag import l1
+from app.services.rag import l1, reranker
+from app.services.rag.weaviate_service import WeaviateService
 from app.services.testweaver import generator
 
 
@@ -42,11 +43,21 @@ class TestWeaverRouteTests(unittest.TestCase):
         self.sources = self.enterContext(patch.object(routes_testweaver, "list_sources", return_value=[{"document_id": "doc"}]))
         self.summaries = self.enterContext(patch.object(generator, "load_summaries", return_value=SUMMARIES))
         self.embed = self.enterContext(patch.object(l1, "embed_query", new_callable=AsyncMock, return_value=[0.1]))
-        self.search = AsyncMock(side_effect=lambda query, **_: [
-            SimpleNamespace(child_id="shared", content="The water cycle moves water between Earth and the atmosphere."),
-            SimpleNamespace(child_id=query, content=f"Passage about {query}."),
+        service = WeaviateService.__new__(WeaviateService)
+        self.search = Mock(side_effect=lambda query, **_: [
+            SimpleNamespace(child_id=f"{query}-1", parent_id="shared", content="First child match."),
+            SimpleNamespace(child_id=f"{query}-2", parent_id="shared", content="Second child match."),
+            SimpleNamespace(child_id=query, parent_id=query, content="Another child match."),
         ])
-        self.enterContext(patch.object(generator, "get_weaviate_service", return_value=Mock(retrieve_l1_chunks=self.search)))
+        self.fetch_parents = Mock(side_effect=lambda ids: [
+            SimpleNamespace(parent_id=parent_id, content=f"Parent passage about {parent_id}.")
+            for parent_id in ids
+        ])
+        service.retrieve_chunks = self.search
+        service.get_parents_by_ids = self.fetch_parents
+        service.get_ordered_children = Mock(side_effect=AssertionError("Testweaver should fetch parents."))
+        self.enterContext(patch.object(reranker, "rerank_chunks", new=AsyncMock(side_effect=lambda query, chunks: chunks)))
+        self.enterContext(patch.object(generator, "get_weaviate_service", return_value=service))
         self.create = self.enterContext(patch.object(
             generator.async_openrouter_client.chat.completions, "create", new_callable=AsyncMock,
         ))
@@ -73,6 +84,7 @@ class TestWeaverRouteTests(unittest.TestCase):
                 self.create.reset_mock()
                 self.embed.reset_mock()
                 self.search.reset_mock()
+                self.fetch_parents.reset_mock()
                 self.questions = [{**template, "question": f"{template['question']} {index}"} for index in range(count)]
                 response = self.generate(mode, count)
                 self.assertEqual(response.status_code, 200, response.text)
@@ -81,18 +93,21 @@ class TestWeaverRouteTests(unittest.TestCase):
                 self.assertEqual(json.loads(plan["messages"][1]["content"]), [summary.model_dump() for summary in SUMMARIES])
                 self.assertEqual(plan["response_format"]["json_schema"]["name"], "TopicSet")
                 self.embed.assert_has_awaits([call(topic) for topic in TOPICS], any_order=True)
-                self.assertCountEqual(self.search.await_args_list, [
-                    call(query=topic, notebook_id="nb", embedding=[0.1]) for topic in TOPICS
+                self.assertCountEqual(self.search.call_args_list, [
+                    call(query=topic, notebook_id="nb", embeddings=[0.1], limit=30,
+                         seen_parent_ids=None, source_ids=None)
+                    for topic in TOPICS
                 ])
+                self.fetch_parents.assert_called_once_with(["shared", *TOPICS])
                 self.assertIn(f"exactly {count}", final["messages"][0]["content"])
                 self.assertIn("The learner sees only the question", final["messages"][0]["content"])
                 self.assertIn("label the actual and predicted classes", final["messages"][0]["content"])
                 self.assertIn(r"\( ... \) for inline math and \[ ... \] for display math", final["messages"][0]["content"])
                 self.assertEqual(final["response_format"]["json_schema"]["name"], f"{mode.title()}QuestionList")
                 self.assertEqual(json.loads(final["messages"][1]["content"]), [
-                    "The water cycle moves water between Earth and the atmosphere.",
-                    "Passage about Evaporation.",
-                    "Passage about Precipitation.",
+                    "Parent passage about shared.",
+                    "Parent passage about Evaporation.",
+                    "Parent passage about Precipitation.",
                 ])
 
     def test_missing_summaries_block_model_calls(self):
@@ -112,10 +127,22 @@ class TestWeaverRouteTests(unittest.TestCase):
     def test_invalid_topics_block_retrieval(self):
         self.topics = [" "]
         self.assertEqual(self.generate().status_code, 502)
-        self.search.assert_not_awaited()
+        self.search.assert_not_called()
+
+    def test_retrieves_only_the_first_five_topics_from_an_oversized_plan(self):
+        self.topics = [f"Topic {number}" for number in range(1, 8)]
+
+        response = self.generate()
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.embed.assert_has_awaits([call(topic) for topic in self.topics[:5]], any_order=True)
+        self.assertEqual(self.embed.await_count, 5)
+        self.fetch_parents.assert_called_once_with(["shared", *self.topics[:5]])
 
     def test_insufficient_evidence_skips_final_model_call(self):
-        self.search.side_effect = [[], [SimpleNamespace(child_id="blank", content=" ")]]
+        self.search.side_effect = [[], [SimpleNamespace(parent_id="blank")]]
+        self.fetch_parents.side_effect = None
+        self.fetch_parents.return_value = [SimpleNamespace(parent_id="blank", content=" ")]
         response = self.generate()
         self.assertEqual(response.status_code, 409)
         self.assertIn("Try fewer questions", response.json()["detail"])

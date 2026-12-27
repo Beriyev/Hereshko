@@ -171,6 +171,22 @@ class WeaviateService:
         parent_limit: int = 3, *, embedding: list[float],
         source_ids: list[str] | None = None,
     ) -> list[ChildChunk]:
+        parent_ids = await self.retrieve_l1_parent_ids(
+            query=query, notebook_id=notebook_id, seen_parent_ids=seen_parent_ids,
+            parent_limit=parent_limit, embedding=embedding, source_ids=source_ids,
+        )
+        if not parent_ids:
+            return []
+        return await asyncio.to_thread(
+            self.get_ordered_children, parent_ids=parent_ids,
+            notebook_id=notebook_id, limit=None, source_ids=source_ids,
+        )
+
+    async def retrieve_l1_parent_ids(
+        self, query: str, notebook_id: str, seen_parent_ids: list[str] | None = None,
+        parent_limit: int = 3, *, embedding: list[float],
+        source_ids: list[str] | None = None,
+    ) -> list[str]:
         from app.services.rag.reranker import rerank_chunks
 
         retrieved_chunks = await asyncio.to_thread(
@@ -195,12 +211,9 @@ class WeaviateService:
                 condensed_children.append(chunk)
                 parent_count_map[chunk.parent_id] = count+1
 
-        reranked_children = await rerank_chunks(query=query,chunks=condensed_children)
-
-        return await asyncio.to_thread(
-            self.get_ordered_children, reranked_children,
-            notebook_id=notebook_id, limit=parent_limit, source_ids=source_ids,
-        )
+        reranked_children = await rerank_chunks(query=query, chunks=condensed_children)
+        parent_ids = dict.fromkeys(chunk.parent_id for chunk in reranked_children)
+        return list(parent_ids)[:max(0, parent_limit)]
 
     def retrieve_chunks(
         self,

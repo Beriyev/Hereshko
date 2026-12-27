@@ -1,4 +1,3 @@
-from app.core.chunking import ChildChunk
 from app.core.exceptions import RetrievalError
 from app.schemas.chat import ChatRequest
 from app.services.rag.embeddings import embed_query
@@ -10,13 +9,13 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 
-async def L1_testweaver(
+async def retrieve_testweaver_parent_ids(
     topic: str,
     notebook_id: str,
     weaviate_service: WeaviateService,
-) -> list[ChildChunk]:
+) -> list[str]:
     embedding = await embed_query(topic)
-    return await weaviate_service.retrieve_l1_chunks(
+    return await weaviate_service.retrieve_l1_parent_ids(
         query=topic, notebook_id=notebook_id, embedding=embedding,
     )
 
